@@ -39,13 +39,16 @@ jobs:
           java-version: 17
           cache: gradle
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
+      # 不用 android-actions/setup-android：它在已预装 SDK 的 runner 上会尝试安装已下线的
+      # "tools" 包并以 exit 1 失败（实测报 Failed to find package 'tools'）。
+      # ubuntu-latest 自带 Android SDK，这里只用 sdkmanager 补齐缺的组件。
       - name: Install Android SDK packages
         run: |
-          yes | sdkmanager --licenses > /dev/null
-          sdkmanager "platform-tools" "platforms;android-36" "build-tools;34.0.0" "build-tools;36.0.0"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$(command -v sdkmanager || echo "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager")"
+          echo "sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;34.0.0" "build-tools;36.0.0"
 
       - name: Install npm dependencies
         run: npm ci
