@@ -528,7 +528,7 @@ async function resetSettings(): Promise<void> {
     cloudLyrics: true,
     keepScreenOn: true,
     playOnHeadset: true,
-    allowAudioMix: true,
+    allowAudioMix: false,
     autoSourceFallback: true
   })
 }

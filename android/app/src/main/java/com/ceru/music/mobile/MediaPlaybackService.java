@@ -4,7 +4,6 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
-import android.app.Service;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -17,14 +16,16 @@ import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
+import android.media.browse.MediaBrowser;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
-import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.service.media.MediaBrowserService;
 import android.util.Log;
 import android.util.LruCache;
 
@@ -54,7 +55,7 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public class MediaPlaybackService extends Service {
+public class MediaPlaybackService extends MediaBrowserService {
     public static final String ACTION_START = "com.ceru.music.mobile.action.START";
     public static final String ACTION_UPDATE = "com.ceru.music.mobile.action.UPDATE";
     public static final String ACTION_PROGRESS = "com.ceru.music.mobile.action.PROGRESS";
@@ -64,6 +65,9 @@ public class MediaPlaybackService extends Service {
     public static final String ACTION_TOGGLE = "com.ceru.music.mobile.action.TOGGLE";
     public static final String ACTION_PREVIOUS = "com.ceru.music.mobile.action.PREVIOUS";
     public static final String ACTION_NEXT = "com.ceru.music.mobile.action.NEXT";
+    /** 车机/耳机直接下发 PLAY / PAUSE 时用，避免把它们当成 TOGGLE。 */
+    public static final String ACTION_PLAY = "com.ceru.music.mobile.action.PLAY";
+    public static final String ACTION_PAUSE = "com.ceru.music.mobile.action.PAUSE";
 
     private static final String CHANNEL_ID = "ceru_music_playback";
     private static final int NOTIFICATION_ID = 2301;
@@ -304,8 +308,43 @@ public class MediaPlaybackService extends Service {
                 emit("stop");
             }
         });
+        // 车机按 MediaBrowserService 枚举媒体应用，必须把会话 token 交给浏览器端；
+        // 同时声明本地播放属性，音量键/车机音源判断才会落到媒体通道上。
+        mediaSession.setPlaybackToLocal(new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build());
+        setSessionToken(mediaSession.getSessionToken());
+        // 会话被车机切到别的音源后，按键仍能通过这个 PendingIntent 找回来。
+        mediaSession.setMediaButtonReceiver(mediaButtonIntent());
         mediaSession.setActive(true);
         registerReceiver(noisyReceiver, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+    }
+
+    /** 车机/系统在会话不是“默认媒体按键会话”时，用这个 PendingIntent 把按键派回本应用。 */
+    private PendingIntent mediaButtonIntent() {
+        Intent intent = new Intent(Intent.ACTION_MEDIA_BUTTON)
+                .setClass(this, MediaButtonReceiver.class);
+        return PendingIntent.getBroadcast(
+                this,
+                0,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+    }
+
+    /**
+     * 车机媒体浏览器绑定入口。返回 root 表示允许被枚举；
+     * 具体歌单/队列暂不作为媒体源暴露，空树即可让车机把本应用列进“音乐”。
+     */
+    @Override
+    public BrowserRoot onGetRoot(String clientPackageName, int clientUid, Bundle rootHints) {
+        return new BrowserRoot("ceru_root", null);
+    }
+
+    @Override
+    public void onLoadChildren(String parentId, Result<List<MediaBrowser.MediaItem>> result) {
+        result.sendResult(Collections.emptyList());
     }
 
     @Override
@@ -418,6 +457,10 @@ public class MediaPlaybackService extends Service {
 
         if (ACTION_TOGGLE.equals(action)) {
             emit(playing ? "pause" : "play");
+        } else if (ACTION_PLAY.equals(action)) {
+            emit("play");
+        } else if (ACTION_PAUSE.equals(action)) {
+            emit("pause");
         } else if (ACTION_PREVIOUS.equals(action)) {
             emit("previous");
         } else if (ACTION_NEXT.equals(action)) {
@@ -425,6 +468,7 @@ public class MediaPlaybackService extends Service {
         }
 
         if (ACTION_START.equals(action) || ACTION_UPDATE.equals(action) || ACTION_TOGGLE.equals(action)
+                || ACTION_PLAY.equals(action) || ACTION_PAUSE.equals(action)
                 || ACTION_PREVIOUS.equals(action) || ACTION_NEXT.equals(action)) {
             if (ACTION_START.equals(action) || ACTION_UPDATE.equals(action)) updateAudioFocus();
             startAsForeground();
@@ -556,7 +600,7 @@ public class MediaPlaybackService extends Service {
                 .setContentIntent(contentIntent())
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setOnlyAlertOnce(true)
-                .setOngoing(playing)
+                .setOngoing(true)
                 .setShowWhen(false)
                 .addAction(
                         new Notification.Action.Builder(
@@ -959,6 +1003,8 @@ public class MediaPlaybackService extends Service {
     private void updateSession() {
         updateMetadata();
         updatePlaybackState();
+        // 播放中持续保持音频焦点：车机的音源归属和按键路由都看这个。
+        updateAudioFocus();
     }
 
     private void updateMetadata() {
@@ -1202,10 +1248,5 @@ public class MediaPlaybackService extends Service {
             mediaSession = null;
         }
         super.onDestroy();
-    }
-
-    @Override
-    public IBinder onBind(Intent intent) {
-        return null;
     }
 }

@@ -29,7 +29,7 @@ export interface AppSettings {
   keepScreenOn: boolean
   /** Pause when wired headphones or Bluetooth audio disconnect. */
   playOnHeadset: boolean
-  /** Keep playing while other apps use audio; default on. */
+  /** Keep playing while other apps use audio; default off so car head units see us as the active media source. */
   allowAudioMix: boolean
   /** Try another enabled provider when the current one cannot play a track. */
   autoSourceFallback: boolean
@@ -75,7 +75,7 @@ export const settingsState = reactive<AppSettings>({
   cloudLyrics: true,
   keepScreenOn: true,
   playOnHeadset: true,
-  allowAudioMix: true,
+  allowAudioMix: false,
   autoSourceFallback: true,
   swipePlayer: true,
   swipeTabs: true,
@@ -88,7 +88,7 @@ export const settingsState = reactive<AppSettings>({
   islandCompat: false,
   downloadQuality: '',
   downloadConcurrency: 2,
-  version: 3
+  version: 4
 })
 
 export function restoreSettings(): void {
@@ -96,16 +96,26 @@ export function restoreSettings(): void {
     const raw = localStorage.getItem(KEY)
     if (raw) {
       const saved = JSON.parse(raw)
-      if (saved && saved.version !== 2 && saved.version !== 3) {
-        // v1 defaulted to 128k, which made plugins with higher tiers feel low.
-        if (saved.quality === '128k') saved.quality = ''
-        saved.version = 2
-      }
-      if (!saved || Number(saved.version) < 3) {
-        // v3 makes "play alongside other apps" the safe default. Older builds
-        // requested exclusive focus and could pause immediately when it was denied.
-        saved.allowAudioMix = true
-        saved.version = 3
+      if (saved && typeof saved === 'object') {
+        // 只对「比目标版本旧」的存档做迁移；否则每次启动都会把用户后来改过的开关重置回去。
+        const savedVersion = Number(saved.version) || 1
+        if (savedVersion < 2) {
+          // v1 defaulted to 128k, which made plugins with higher tiers feel low.
+          if (saved.quality === '128k') saved.quality = ''
+          saved.version = 2
+        }
+        if (savedVersion < 3) {
+          // v3 makes "play alongside other apps" the safe default. Older builds
+          // requested exclusive focus and could pause immediately when it was denied.
+          saved.allowAudioMix = true
+          saved.version = 3
+        }
+        if (savedVersion < 4) {
+          // v4: 车机按音频焦点/活跃播放器判断当前音源，默认改为独占焦点；
+          // 想要边听边刷视频的用户可在设置里重新打开「与其他应用混音」。
+          saved.allowAudioMix = false
+          saved.version = 4
+        }
       }
       // 旧版本只有歌词字体；升级后沿用为全局字体
       if (!saved.fontFamily && saved.lyricFont) {
