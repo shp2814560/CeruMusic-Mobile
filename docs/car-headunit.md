@@ -86,3 +86,12 @@ adb shell dumpsys audio | findstr /i "com.ceru"
 ## 六、什么时候可以删掉这个补丁
 
 如果上游主线自己实现了 `MediaBrowserService`（看 Manifest 有没有 `android.media.browse.MediaBrowserService` intent-filter）或车机歌词，直接丢弃本补丁，只保留 `settings.ts` 的迁移修复。
+
+## 七、CI 说明
+
+`.github/workflows/android-release.yml` 的 `push` 过滤了 `docs/**`、`patches/**` 和 `**/*.md`：
+
+- 纯文档 / 补丁提交**不再触发构建**；
+- 改 `src/`、`android/`、`package.json` 或工作流本身仍会出包；
+- 打 tag（`v*`）不受路径过滤影响，始终构建并发 Release。
+
