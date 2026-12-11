@@ -15,6 +15,8 @@ interface BackgroundAudioOptions {
   mixWithOthers: boolean
   /** 把当前歌词行写进媒体标题，给不读 Lyricon 的系统岛用。 */
   islandCompat: boolean
+  /** 把当前歌词行写进 AVRCP 元数据（歌手位），给只认标准元数据的车机用。 */
+  carLyrics: boolean
   position: number
   duration: number
 }
@@ -27,6 +29,7 @@ interface BackgroundAudioPlugin {
     position: number
     duration: number
     islandCompat?: boolean
+    carLyrics?: boolean
   }): Promise<void>
   seek(options: { id: string; position: number; duration: number }): Promise<void>
   diagnostics(): Promise<{ entries: string[] }>
@@ -66,6 +69,7 @@ function optionsFor(
     pauseOnNoisy: settingsState.playOnHeadset,
     mixWithOthers: settingsState.allowAudioMix,
     islandCompat: settingsState.islandCompat,
+    carLyrics: settingsState.carBluetoothLyrics,
     position: Math.max(0, Math.round(positionMs)),
     duration: Math.max(0, Math.round(durationMs))
   }
@@ -102,7 +106,8 @@ export function syncBackgroundProgress(positionMs: number, durationMs: number): 
     id: activeSongKey,
     position: Math.max(0, Math.round(positionMs)),
     duration: Math.max(0, Math.round(durationMs)),
-    islandCompat: settingsState.islandCompat
+    islandCompat: settingsState.islandCompat,
+    carLyrics: settingsState.carBluetoothLyrics
   }).catch(() => undefined)
 }
 

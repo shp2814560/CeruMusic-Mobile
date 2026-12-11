@@ -120,6 +120,7 @@ const ROW_TERMS: Record<string, string> = {
   'playback:cache': '播放缓存 缓存 流量 离线 重听',
   'playback:cacheClear': '清理播放缓存 缓存 清理 删除 占用',
   'playback:island': '岛歌词 歌词 岛 灵动 锁屏 车载 媒体标题 兼容',
+  'playback:carLyrics': '车机蓝牙歌词 蓝牙歌词 车载歌词 车机 歌词 蓝牙 元数据',
   'playback:headset': '耳机拔出时暂停 耳机 暂停',
   'playback:mix': '与其他应用同时播放 同时播放 混音 音频焦点 其他应用',
   'playback:fallback': '播放失败自动切换音源 音源 失败 切换',
@@ -789,6 +790,22 @@ async function resetSettings(): Promise<void> {
               :aria-checked="settingsState.islandCompat"
               aria-label="岛歌词兼容"
               @click="toggleIslandCompat"
+            />
+          </div>
+
+          <div v-if="show('playback:carLyrics')" class="settingrow">
+            <span class="ico"><Icon name="lyrics" :size="15" /></span>
+            <div class="body">
+              <div class="lab">车机蓝牙歌词</div>
+              <div class="sub">把当前歌词写进蓝牙元数据，部分车机可显示；会占用歌手名，默认关闭</div>
+            </div>
+            <button
+              class="switch"
+              :class="{ on: settingsState.carBluetoothLyrics }"
+              role="switch"
+              :aria-checked="settingsState.carBluetoothLyrics"
+              aria-label="车机蓝牙歌词"
+              @click="updateSettings({ carBluetoothLyrics: !settingsState.carBluetoothLyrics })"
             />
           </div>
 

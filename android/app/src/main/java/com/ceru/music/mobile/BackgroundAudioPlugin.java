@@ -107,6 +107,7 @@ public class BackgroundAudioPlugin extends Plugin {
         intent.putExtra("artwork", call.getString("artwork", ""));
         intent.putExtra("pauseOnNoisy", call.getBoolean("pauseOnNoisy", true));
         intent.putExtra("mixWithOthers", call.getBoolean("mixWithOthers", true));
+        intent.putExtra("carLyrics", call.getBoolean("carLyrics", false));
         intent.putExtra("playing", call.getBoolean("playing", false));
         intent.putExtra("id", call.getString("id", ""));
         intent.putExtra("position", doubleToLong(call, "position"));

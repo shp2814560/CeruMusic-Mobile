@@ -165,6 +165,13 @@ public class MediaPlaybackService extends MediaBrowserService {
     private boolean islandCompat = false;
     /** 上一次写进媒体标题的歌词行，用来避免每帧都重建通知。 */
     private String islandLine = "";
+    /**
+     * 车机蓝牙歌词：把当前歌词行写进 AVRCP 会传输的 metadata 字段（歌手位），
+     * 只认标准元数据的车机就能把它当第二行显示。默认关，因为会顶掉歌手名。
+     */
+    private boolean carLyrics = false;
+    private String carLyricLine = "";
+    private long carLyricPushedAt = 0;
     /** 岛歌词那张实时更新通知；媒体卡片仍归 NOTIFICATION_ID 所有。 */
     private IslandLyricNotifier islandNotifier;
     private LyriconProvider lyriconProvider;
@@ -240,6 +247,16 @@ public class MediaPlaybackService extends MediaBrowserService {
         public void run() {
             if (!playing || !lyricsEnabled || lyricLines.isEmpty()) return;
             pushLyriconState(false);
+            if (carLyrics) {
+                String line = lyricAt(currentPosition());
+                long now = SystemClock.elapsedRealtime();
+                // 歌词行变化立即重推；再每 3 秒兜底重推一次，顶住车机的 metadata 缓存。
+                if (!line.equals(carLyricLine) || now - carLyricPushedAt >= 3000) {
+                    carLyricLine = line;
+                    carLyricPushedAt = now;
+                    updateMetadata();
+                }
+            }
             if (islandCompat) {
                 String line = lyricAt(currentPosition());
                 if (!line.equals(islandLine)) {
@@ -389,6 +406,15 @@ public class MediaPlaybackService extends MediaBrowserService {
                         refreshIsland();
                     }
                 }
+                if (intent.hasExtra("carLyrics")) {
+                    boolean nextCarLyrics = intent.getBooleanExtra("carLyrics", carLyrics);
+                    if (nextCarLyrics != carLyrics) {
+                        carLyrics = nextCarLyrics;
+                        carLyricLine = "";
+                        recordDiagnostic("carLyrics", carLyrics ? "on" : "off");
+                        updateMetadata();
+                    }
+                }
             }
             updatePlaybackState();
             return START_STICKY;
@@ -434,6 +460,12 @@ public class MediaPlaybackService extends MediaBrowserService {
                 islandLine = "";
                 recordDiagnostic("island", "compat " + (islandCompat ? "on" : "off"));
                 refreshIsland();
+            }
+            boolean nextCarLyrics = intent.getBooleanExtra("carLyrics", carLyrics);
+            if (nextCarLyrics != carLyrics) {
+                carLyrics = nextCarLyrics;
+                carLyricLine = "";
+                recordDiagnostic("carLyrics", carLyrics ? "on" : "off");
             }
             playing = intent.getBooleanExtra("playing", playing);
             long next = intent.getLongExtra("position", currentPosition());
@@ -1011,9 +1043,14 @@ public class MediaPlaybackService extends MediaBrowserService {
         if (mediaSession == null) return;
         String displayTitle = title;
         String displayAlbum = album;
+        // 车机蓝牙歌词：歌手位放当前歌词行，歌名继续占标题位 —— 和 QQ/网易云
+        // 在蓝牙上“标题 + 歌词”两行的做法一致。关掉开关即恢复歌手名。
+        String carLine = carLyrics ? lyricAt(currentPosition()) : "";
+        carLine = carLine == null ? "" : carLine.trim();
+        String displayArtist = carLine.isEmpty() ? artist : carLine;
         MediaMetadata.Builder metadata = new MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, displayTitle)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, displayArtist)
                 .putString(MediaMetadata.METADATA_KEY_ALBUM, displayAlbum)
                 .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, mediaId)
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, duration);

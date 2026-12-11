@@ -51,6 +51,8 @@ export interface AppSettings {
   playbackCache: boolean
   /** Put the current lyric line into the media title for ROM islands that ignore Lyricon. */
   islandCompat: boolean
+  /** Push the current lyric line into AVRCP metadata so car head units can show it over Bluetooth. */
+  carBluetoothLyrics: boolean
   /** Empty means follow the playback quality. */
   downloadQuality: string
   /** How many downloads run at the same time (1-3). */
@@ -86,6 +88,7 @@ export const settingsState = reactive<AppSettings>({
   pluginAutoUpdate: true,
   playbackCache: true,
   islandCompat: false,
+  carBluetoothLyrics: false,
   downloadQuality: '',
   downloadConcurrency: 2,
   version: 4
