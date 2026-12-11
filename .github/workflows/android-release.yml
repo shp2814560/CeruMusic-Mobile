@@ -7,6 +7,11 @@ on:
       - main
     tags:
       - 'v*'
+    # 纯文档/补丁提交不需要重新出包；路径过滤只对分支推送生效，打 tag 仍会构建。
+    paths-ignore:
+      - 'docs/**'
+      - 'patches/**'
+      - '**/*.md'
   pull_request:
     paths:
       - 'src/**'
