@@ -31,6 +31,8 @@ export interface AppSettings {
   playOnHeadset: boolean
   /** Keep playing while other apps use audio; default off so car head units see us as the active media source. */
   allowAudioMix: boolean
+  /** 系统音频焦点中断策略：保持播放 / 暂停后恢复 / 降低音量恢复。 */
+  audioFocusMode: 'keepPlaying' | 'pauseResume' | 'duckRestore'
   /** Try another enabled provider when the current one cannot play a track. */
   autoSourceFallback: boolean
   /** Swipe left/right on the player page to change tracks. */
@@ -78,6 +80,7 @@ export const settingsState = reactive<AppSettings>({
   keepScreenOn: true,
   playOnHeadset: true,
   allowAudioMix: false,
+  audioFocusMode: 'duckRestore',
   autoSourceFallback: true,
   swipePlayer: true,
   swipeTabs: true,

@@ -1,7 +1,6 @@
 import { reactive, ref, watch } from 'vue'
 import {
   allProviders,
-  pluginState,
   searchProviders,
   invokeProvider,
   notify,
@@ -26,7 +25,7 @@ import { cachedAudioUrl } from '../cache/audioCache'
 import { logEvent } from '../logs'
 import { isWebDavTrack } from '../sync/webdavMedia'
 import { qualityLabel } from '../quality'
-import { platformId, sourcesOf, sameRecording, sourceKey, sourceLabel, withSources } from '../trackGrouping'
+import { sourcesOf, sameRecording, sourceKey, sourceLabel, withSources } from '../trackGrouping'
 
 export type { Track } from '../track'
 export { toTrack }
@@ -86,11 +85,6 @@ let saveTimer: ReturnType<typeof setTimeout> | null = null
 let wakeLock: any = null
 let lastProgressSync = 0
 let loadTimer: ReturnType<typeof setTimeout> | null = null
-let unplayableSkips = 0
-let progressWatchdog: ReturnType<typeof setInterval> | null = null
-let lastWatchdogPosition = 0
-let lastWatchdogAdvanceAt = 0
-let failureRecoveryRunning = false
 
 function clearLoadTimer(): void {
   if (loadTimer) {
@@ -141,28 +135,6 @@ function cancelPendingStart(): boolean {
   return true
 }
 
-/**
- * A playlist made only of dead sources should not sit on one track forever.
- * Skip after every fallback source has been tried, but stop after a bounded
- * number of failures so a fully broken queue does not hammer every provider.
- */
-function advancePastUnplayable(track: Track): boolean {
-  const total = playerState.queue.length
-  if (total <= 1) return false
-  if (unplayableSkips >= Math.min(10, total)) {
-    notify(`「${track.title}」没有可用音源，已暂停自动跳歌`)
-    return false
-  }
-  const index = nextIndex(1)
-  if (index < 0 || (index === playerState.index && playerState.mode === 'order')) return false
-  unplayableSkips += 1
-  playerState.index = index
-  persist()
-  notify(`「${track.title}」没有可用音源，已跳到下一首`)
-  void startPlayback(playerState.queue[index], 0).catch(() => undefined)
-  return true
-}
-
 async function syncWakeLock(): Promise<void> {
   try {
     const wanted = settingsState.keepScreenOn && playerState.playing
@@ -185,18 +157,6 @@ document.addEventListener?.('visibilitychange', () => {
     // 后台时 rAF 停摆，回到前台重新校准时基再把歌词接上。
     startClock()
     void syncWakeLock()
-    // Timers can be throttled while hidden. If the stream did not advance,
-    // start recovery as soon as the page is visible again instead of waiting
-    // for the next watchdog tick.
-    const position = Number.isFinite(audio?.currentTime) ? audio!.currentTime : playerState.currentTime
-    if (
-      Date.now() - lastWatchdogAdvanceAt >= 30_000 &&
-      Math.abs(position - lastWatchdogPosition) < 0.75 &&
-      !audio?.paused &&
-      !startPending
-    ) {
-      recoverFromAudioFailure('回到前台时进度仍未推进')
-    }
   }
 })
 window.addEventListener?.('pagehide', savePlaybackState)
@@ -280,7 +240,7 @@ export function restorePlayer(): void {
     playerState.playing = false
     playerState.error = ''
     intentionalPause = true
-    audio!.volume = playerState.volume
+    audio!.volume = Math.max(0, Math.min(1, playerState.volume * duckFactor))
     // The previous audio source does not survive a restart; make sure an old
     // play() cannot leave the UI spinning on an empty element.
     audio!.pause()
@@ -374,42 +334,6 @@ function resetClock(): void {
   clockBaseAt = performance.now()
 }
 
-function stopProgressWatchdog(): void {
-  if (progressWatchdog) {
-    clearInterval(progressWatchdog)
-    progressWatchdog = null
-  }
-}
-
-/**
- * WebView timers are throttled in the background, so a dead stream can look
- * like it is still playing until the app is opened. Sample currentTime
- * directly and recover once it has not moved for 30 seconds.
- */
-function armProgressWatchdog(): void {
-  stopProgressWatchdog()
-  if (!playerState.playing) return
-  lastWatchdogPosition = Number.isFinite(audio?.currentTime) ? audio!.currentTime : playerState.currentTime
-  lastWatchdogAdvanceAt = Date.now()
-  progressWatchdog = setInterval(() => {
-    if (!audio || !playerState.playing || startPending || awaitingLoad || audio.paused || audio.ended) return
-    const position = Number.isFinite(audio.currentTime) ? audio.currentTime : lastWatchdogPosition
-    if (Math.abs(position - lastWatchdogPosition) >= 0.75) {
-      lastWatchdogPosition = position
-      lastWatchdogAdvanceAt = Date.now()
-      return
-    }
-    if (Date.now() - lastWatchdogAdvanceAt < 30_000) return
-    logEvent(
-      'warn',
-      'PLAYER',
-      '播放进度停滞，尝试切换音质或音源',
-      `position=${position.toFixed(1)}s；readyState=${audio.readyState}；networkState=${audio.networkState}`
-    )
-    recoverFromAudioFailure()
-  }, 10_000)
-}
-
 export function initPlayer(): void {
   if (audio) return
   audio = new Audio()
@@ -418,7 +342,6 @@ export function initPlayer(): void {
   applyPlaybackRate()
   audio.addEventListener('play', () => {
     playerState.playing = true
-    armProgressWatchdog()
     startClock()
     void syncWakeLock()
     const track = currentTrack()
@@ -430,7 +353,6 @@ export function initPlayer(): void {
   audio.addEventListener('pause', () => {
     const wasPlaying = playerState.playing
     playerState.playing = false
-    stopProgressWatchdog()
     if (Number.isFinite(audio!.currentTime)) playerState.currentTime = audio!.currentTime
     stopClock()
     persist()
@@ -467,11 +389,10 @@ export function initPlayer(): void {
     stopClock()
     resetClock()
   })
-  audio.addEventListener('playing', () => { armProgressWatchdog(); startClock() })
-  audio.addEventListener('ended', () => { stopProgressWatchdog(); stopClock() })
+  audio.addEventListener('playing', startClock)
+  audio.addEventListener('ended', stopClock)
   audio.addEventListener('error', () => {
     awaitingLoad = false
-    stopProgressWatchdog()
   })
   audio.addEventListener('durationchange', () => {
     if (!audio || awaitingLoad) return
@@ -503,7 +424,24 @@ export function initPlayer(): void {
   audio.addEventListener('error', () => {
     playerState.loading = false
     if (!audio?.src || startPending) return
-    void recoverFromAudioFailure(
+    const track = currentTrack()
+    if (track && !playerState.quality && track.pluginId !== 'local' && !isWebDavTrack(track)) {
+      try {
+        const choices = trackQualityCandidates(track)
+        const used = choices.indexOf(playerState.resolvedQuality || undefined)
+        const lower = used >= 0 ? choices.slice(used + 1) : []
+        if (lower.length) {
+          void startPlayback(track, playerState.currentTime, true, lower).catch(() => {})
+          return
+        }
+      } catch { /* The owning source may have been disabled meanwhile. */ }
+    }
+    playerState.error = '音频加载失败，请尝试切换音质或音源'
+    playerState.playing = false
+    logEvent(
+      'error',
+      'PLAYER',
+      playerState.error,
       audio?.error ? `MediaError code=${audio.error.code} ${audio.error.message || ''}` : ''
     )
   })
@@ -601,51 +539,12 @@ function releasePlaybackSource(): void {
   release?.()
 }
 
-/**
- * Fallback priority: every running source on the failing track's platform
- * first (configured owner before the rest), then other platforms with the
- * selected search sources ahead of unselected ones. This keeps an exclusive
- * song on QQ from jumping to another platform before its other QQ sources
- * have had a chance to resolve it.
- */
-function fallbackProviderOrder(track: Track, attempted: Set<string>): ProviderHandle[] {
-  const eligible = allProviders(true).filter(
-    (provider) =>
-      !attempted.has(sourceKey(provider)) &&
-      provider.methods.includes('tracks.search') &&
-      provider.methods.includes('tracks.resolve')
-  )
-  const targetPlatform = platformId(track.providerId)
-  const owner = pluginState.selectedSourcePlugin[track.providerId]
-  const selectedRank = new Map(searchProviders().map((provider, index) => [sourceKey(provider), index]))
-  return eligible.sort((left, right) => {
-    const leftSame = platformId(left.providerId) === targetPlatform ? 0 : 1
-    const rightSame = platformId(right.providerId) === targetPlatform ? 0 : 1
-    if (leftSame !== rightSame) return leftSame - rightSame
-    if (leftSame === 0) {
-      const leftOwner = owner && left.pluginId === owner ? 0 : 1
-      const rightOwner = owner && right.pluginId === owner ? 0 : 1
-      if (leftOwner !== rightOwner) return leftOwner - rightOwner
-    }
-    const leftSelected = selectedRank.get(sourceKey(left)) ?? 10_000
-    const rightSelected = selectedRank.get(sourceKey(right)) ?? 10_000
-    return leftSelected - rightSelected
-  })
-}
-
-/** Exact recording checks prevent unrelated covers being substituted. */
+/** Only selected/running sources; exact recording checks prevent unrelated covers being substituted. */
 async function findFallbackTrack(track: Track, attempted: Set<string>, searched: Set<string>): Promise<Track | null> {
   if (!settingsState.autoSourceFallback) return null
-  const eligible = fallbackProviderOrder(track, attempted)
-  const targetPlatform = platformId(track.providerId)
+  const eligible = searchProviders().filter(p => !attempted.has(sourceKey(p)) && p.methods.includes('tracks.search') && p.methods.includes('tracks.resolve'))
   const known = sourcesOf(track)
-  const knownSame = known.filter((source) => platformId(source.providerId) === targetPlatform)
-  const knownOther = known.filter((source) => platformId(source.providerId) !== targetPlatform)
-  for (const source of [...knownSame, ...knownOther]) {
-    if (eligible.some(p=>p.pluginId===source.pluginId&&p.providerId===source.providerId) && sameRecording(track,source)) {
-      return withSources(source,known)
-    }
-  }
+  for (const source of known) if (eligible.some(p=>p.pluginId===source.pluginId&&p.providerId===source.providerId) && sameRecording(track,source)) return withSources(source,known)
   for (const provider of eligible) {
     if (searched.has(sourceKey(provider))) continue
     searched.add(sourceKey(provider))
@@ -762,7 +661,6 @@ async function startPlayback(
     playerState.playing = true
     playerState.loading = false
     playerState.error = ''
-    unplayableSkips = 0
     startBackgroundAudio(
       track,
       true,
@@ -798,7 +696,6 @@ async function startPlayback(
         return
       }
       playerState.loading = false
-      if (advancePastUnplayable(track)) return
     }
     playerState.error = error?.message ?? '播放失败'
     logEvent(
@@ -811,47 +708,10 @@ async function startPlayback(
   }
 }
 
-/**
- * Handles a failure after playback had already started (stream expired,
- * network dropped, lock-screen handoff). The initial-load path already does
- * this in startPlayback's catch; this mirrors it for mid-stream errors.
- */
-async function recoverFromAudioFailure(reason = ''): Promise<void> {
-  if (failureRecoveryRunning) return
-  if (!audio || !audio.getAttribute('src') || startPending) return
-  const track = currentTrack()
-  if (!track) return
-  failureRecoveryRunning = true
-  const seekTo = playerState.currentTime
-  const attempted = new Set([sourceKey(track)])
-  try {
-    if (!playerState.quality && track.pluginId !== 'local' && !isWebDavTrack(track)) {
-      try {
-        const choices = trackQualityCandidates(track)
-        const used = choices.indexOf(playerState.resolvedQuality || undefined)
-        const lower = used >= 0 ? choices.slice(used + 1) : []
-        if (lower.length) {
-          logEvent('warn', 'PLAYER', '当前音质不可用，尝试较低音质', reason)
-          await startPlayback(track, seekTo, true, lower, attempted, new Set())
-          return
-        }
-      } catch { /* The owning source may have been disabled or uninstalled. */ }
-    }
-    logEvent('warn', 'PLAYER', '播放中断，尝试切换音源', reason)
-    await startPlayback(track, seekTo, true, undefined, attempted, new Set())
-  } catch {
-    // startPlayback already records the user-facing error and decides whether
-    // the queue may advance; swallowing avoids an unhandled media event.
-  } finally {
-    failureRecoveryRunning = false
-  }
-}
-
 export async function playTracks(tracks: Track[], index = 0): Promise<void> {
   playerState.queue = [...tracks]
   playerState.index = Math.max(0, Math.min(index, tracks.length - 1))
   playerState.currentTime = 0
-  unplayableSkips = 0
   persist()
   if (playerState.queue.length) await startPlayback(playerState.queue[playerState.index])
 }
@@ -868,12 +728,10 @@ export async function playTrack(track: Track, queue?: Track[]): Promise<void> {
   )
   if (existing >= 0) {
     playerState.index = existing
-    unplayableSkips = 0
     return startPlayback(track)
   }
   playerState.queue.splice(playerState.index + 1, 0, track)
   playerState.index += 1
-  unplayableSkips = 0
   persist()
   return startPlayback(track)
 }
@@ -963,8 +821,24 @@ export function seek(time: number): void {
 function setVolume(value: number): void {
   const volume = Math.max(0, Math.min(1, Number(value) || 0))
   playerState.volume = volume
-  if (audio) audio.volume = volume
+  if (audio) audio.volume = Math.max(0, Math.min(1, volume * duckFactor))
   persist()
+}
+
+/**
+ * 音频焦点降音量（例如导航播报 / 通知音）：只作用在实际播放音量上，
+ * 不改用户设置里的音量，也不落盘；恢复时用 [clearDuckFactor]。
+ */
+let duckFactor = 1
+
+export function applyDuckFactor(factor: number): void {
+  duckFactor = Math.max(0, Math.min(1, Number(factor) || 0))
+  if (audio) audio.volume = Math.max(0, Math.min(1, playerState.volume * duckFactor))
+}
+
+export function clearDuckFactor(): void {
+  duckFactor = 1
+  if (audio) audio.volume = playerState.volume
 }
 
 export function setMode(mode: PlayMode): void {
@@ -1052,7 +926,6 @@ function nextIndex(step: number): number {
 }
 
 export async function next(): Promise<void> {
-  unplayableSkips = 0
   const index = nextIndex(1)
   if (index < 0) return
   if (index === playerState.index && playerState.mode === 'order') return
@@ -1062,7 +935,6 @@ export async function next(): Promise<void> {
 }
 
 export async function previous(): Promise<void> {
-  unplayableSkips = 0
   if (playerState.currentTime > 4) {
     seek(0)
     return

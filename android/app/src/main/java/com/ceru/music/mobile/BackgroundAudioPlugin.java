@@ -55,6 +55,13 @@ public class BackgroundAudioPlugin extends Plugin {
         if (call.hasOption("islandCompat")) {
             intent.putExtra("islandCompat", call.getBoolean("islandCompat", false));
         }
+        if (call.hasOption("carLyrics")) {
+            intent.putExtra("carLyrics", call.getBoolean("carLyrics", false));
+        }
+        if (call.hasOption("focusMode")) {
+            Integer focusMode = call.getInt("focusMode", 2);
+            intent.putExtra("focusMode", focusMode == null ? 2 : focusMode);
+        }
         context.startService(intent);
         call.resolve();
     }
@@ -108,6 +115,8 @@ public class BackgroundAudioPlugin extends Plugin {
         intent.putExtra("pauseOnNoisy", call.getBoolean("pauseOnNoisy", true));
         intent.putExtra("mixWithOthers", call.getBoolean("mixWithOthers", true));
         intent.putExtra("carLyrics", call.getBoolean("carLyrics", false));
+        Integer focusMode = call.getInt("focusMode", 2);
+        intent.putExtra("focusMode", focusMode == null ? 2 : focusMode);
         intent.putExtra("playing", call.getBoolean("playing", false));
         intent.putExtra("id", call.getString("id", ""));
         intent.putExtra("position", doubleToLong(call, "position"));

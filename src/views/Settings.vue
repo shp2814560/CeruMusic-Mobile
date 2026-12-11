@@ -123,6 +123,7 @@ const ROW_TERMS: Record<string, string> = {
   'playback:carLyrics': '车机蓝牙歌词 蓝牙歌词 车载歌词 车机 歌词 蓝牙 元数据',
   'playback:headset': '耳机拔出时暂停 耳机 暂停',
   'playback:mix': '与其他应用同时播放 同时播放 混音 音频焦点 其他应用',
+  'playback:focusMode': '被其他应用打断时 音频焦点 中断 来电 导航 通知 降音量 暂停后恢复',
   'playback:fallback': '播放失败自动切换音源 音源 失败 切换',
   'playback:swipePlayer': '播放页左右滑动切歌 手势 滑动 切歌',
   'playback:swipeTabs': '主页面左右滑动切换 手势 滑动 页面',
@@ -272,6 +273,14 @@ const themeLabel = computed(
 const modeLabel = computed(
   () => playModes.find((mode) => mode.value === playerState.mode)?.label ?? '列表循环'
 )
+const focusModeLabel = computed(
+  () =>
+    ({
+      duckRestore: '降音量恢复',
+      pauseResume: '暂停后恢复',
+      keepPlaying: '保持播放'
+    })[settingsState.audioFocusMode] ?? '降音量恢复'
+)
 const speedLabel = computed(
   () =>
     `${Number.isInteger(settingsState.playbackRate) ? settingsState.playbackRate.toFixed(1) : settingsState.playbackRate}×`
@@ -305,6 +314,7 @@ type PickerKey =
   | 'theme'
   | 'quality'
   | 'mode'
+  | 'focusMode'
   | 'speed'
   | 'lyricScale'
   | 'fontFamily'
@@ -370,6 +380,30 @@ const pickerMeta = computed<{
         sub: '播放页底部左侧按钮可快速切换',
         options: playModes.map((mode) => ({ value: mode.value, label: mode.label })),
         value: playerState.mode,
+        layout: 'list'
+      }
+    case 'focusMode':
+      return {
+        title: '被其他应用打断时',
+        sub: '按系统焦点类型分级：提示音只压音量，来电/媒体抢占暂停',
+        options: [
+          {
+            value: 'duckRestore',
+            label: '降音量恢复（推荐）',
+            desc: '通知、导航、语音提示只把音量压到 20%；来电和其它播放器抢占则暂停，结束后自动续播'
+          },
+          {
+            value: 'pauseResume',
+            label: '暂停后恢复',
+            desc: '任何中断都暂停播放，中断结束后自动恢复'
+          },
+          {
+            value: 'keepPlaying',
+            label: '保持播放',
+            desc: '中断时保持播放和音量，可能与导航/提示音重叠'
+          }
+        ],
+        value: settingsState.audioFocusMode,
         layout: 'list'
       }
     case 'speed':
@@ -457,6 +491,15 @@ function applyPick(value: string | number): void {
         value === 'shuffle'
       ) {
         setMode(value)
+      }
+      break
+    case 'focusMode':
+      if (
+        value === 'keepPlaying' ||
+        value === 'pauseResume' ||
+        value === 'duckRestore'
+      ) {
+        updateSettings({ audioFocusMode: value })
       }
       break
     case 'speed': {
@@ -839,6 +882,24 @@ async function resetSettings(): Promise<void> {
               aria-label="与其他应用同时播放"
               @click="updateSettings({ allowAudioMix: !settingsState.allowAudioMix })"
             />
+          </div>
+
+          <div
+            v-if="show('playback:focusMode') && !settingsState.allowAudioMix"
+            class="settingrow pickrow"
+            role="button"
+            tabindex="0"
+            @click="openPicker('focusMode')"
+            @keydown.enter.prevent="openPicker('focusMode')"
+            @keydown.space.prevent="openPicker('focusMode')"
+          >
+            <span class="ico"><Icon name="volume" :size="15" /></span>
+            <div class="body">
+              <div class="lab">被其他应用打断时</div>
+              <div class="sub">通知/导航只压音量，来电/媒体抢占暂停并自动续播</div>
+            </div>
+            <span class="val">{{ focusModeLabel }}</span>
+            <Icon name="chevron-down" :size="13" />
           </div>
 
           <div v-if="show('playback:fallback')" class="settingrow">

@@ -17,6 +17,8 @@ interface BackgroundAudioOptions {
   islandCompat: boolean
   /** 把当前歌词行写进 AVRCP 元数据（歌手位），给只认标准元数据的车机用。 */
   carLyrics: boolean
+  /** 音频焦点中断策略：0=保持播放 1=暂停后恢复 2=降音量恢复。 */
+  focusMode: number
   position: number
   duration: number
 }
@@ -30,6 +32,7 @@ interface BackgroundAudioPlugin {
     duration: number
     islandCompat?: boolean
     carLyrics?: boolean
+    focusMode?: number
   }): Promise<void>
   seek(options: { id: string; position: number; duration: number }): Promise<void>
   diagnostics(): Promise<{ entries: string[] }>
@@ -46,6 +49,13 @@ const isNativePlatform = Capacitor.isNativePlatform()
 
 /** 最近一次同步给原生的曲目标识，进度/seek 都带着它，原生据此判断换歌。 */
 let activeSongKey = ''
+
+/** 设置项 → 原生 FOCUS_MODE_* 常量。 */
+const FOCUS_MODE_INDEX = { keepPlaying: 0, pauseResume: 1, duckRestore: 2 } as const
+
+function focusModeIndex(): number {
+  return FOCUS_MODE_INDEX[settingsState.audioFocusMode] ?? 2
+}
 
 function trackKey(track: Track | undefined): string {
   if (!track) return ''
@@ -70,6 +80,7 @@ function optionsFor(
     mixWithOthers: settingsState.allowAudioMix,
     islandCompat: settingsState.islandCompat,
     carLyrics: settingsState.carBluetoothLyrics,
+    focusMode: focusModeIndex(),
     position: Math.max(0, Math.round(positionMs)),
     duration: Math.max(0, Math.round(durationMs))
   }
@@ -107,7 +118,8 @@ export function syncBackgroundProgress(positionMs: number, durationMs: number): 
     position: Math.max(0, Math.round(positionMs)),
     duration: Math.max(0, Math.round(durationMs)),
     islandCompat: settingsState.islandCompat,
-    carLyrics: settingsState.carBluetoothLyrics
+    carLyrics: settingsState.carBluetoothLyrics,
+    focusMode: focusModeIndex()
   }).catch(() => undefined)
 }
 

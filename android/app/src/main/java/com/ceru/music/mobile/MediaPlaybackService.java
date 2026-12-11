@@ -188,6 +188,17 @@ public class MediaPlaybackService extends MediaBrowserService {
     private boolean mixWithOthers = true;
     private boolean focusHeld = false;
     private long focusRequestedAt = 0;
+    /** 音频焦点中断策略（与设置页三档对应）：0=保持播放 1=暂停后恢复 2=降音量恢复。 */
+    private static final int FOCUS_MODE_KEEP = 0;
+    private static final int FOCUS_MODE_PAUSE_RESUME = 1;
+    private static final int FOCUS_MODE_DUCK_RESTORE = 2;
+    private int focusMode = FOCUS_MODE_DUCK_RESTORE;
+    /** 因焦点中断而暂停：只有它为真时 GAIN 才自动续播，避免覆盖用户主动暂停。 */
+    private boolean pausedByFocus = false;
+    /** 当前是否处于降音量状态（等 GAIN 恢复）。 */
+    private boolean ducked = false;
+    /** 焦点触发的 pause 正在回传 JS 的窗口，用来区分「用户暂停」。 */
+    private boolean expectingFocusPause = false;
     private boolean foregroundStarted = false;
     private long position = 0;
     private long positionBaseRealtime = 0;
@@ -198,25 +209,75 @@ public class MediaPlaybackService extends MediaBrowserService {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
 
-    /** Mixing is the safe default. Early focus losses are ignored because some
-     * OEMs/WebView sessions report a loss immediately after requesting focus. */
+    /**
+     * 按焦点类型分级的音频焦点回调：
+     *   -1 LOSS           独占型抢占（其它媒体 App / 视频）→ 让路暂停，不自动抢回；
+     *   -2 LOSS_TRANSIENT 来电等临时中断 → 暂停，GAIN 后自动续播；
+     *   -3 CAN_DUCK       通知 / 导航 / 语音提示 → 只把音量压到 20%，继续播放。
+     */
     private final AudioManager.OnAudioFocusChangeListener audioFocusListener = change -> {
         if (mixWithOthers) return;
         long elapsed = SystemClock.elapsedRealtime() - focusRequestedAt;
-        if (elapsed < 2500) {
+        // 仅对「永久丢失」保留申请后的短暂宽限：部分 OEM / WebView 会立刻回调一次假 LOSS。
+        // 瞬态与 duck 必须即时响应，否则来电前两句、导航第一句会被漏掉。
+        if (change == AudioManager.AUDIOFOCUS_LOSS && elapsed < 1500) {
             recordDiagnostic("audioFocus", "ignore early loss " + change);
             return;
         }
-        if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
-            recordDiagnostic("audioFocus", "duck " + change);
-            return;
-        }
-        if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-            focusHeld = false;
-            recordDiagnostic("audioFocus", "lost " + change + ", pause");
-            if (playing) emit("pause");
+        switch (change) {
+            case AudioManager.AUDIOFOCUS_GAIN:
+                focusHeld = true;
+                recordDiagnostic("audioFocus", "gain mode=" + focusMode);
+                if (ducked) {
+                    ducked = false;
+                    emit("unduck");
+                }
+                if (pausedByFocus) {
+                    pausedByFocus = false;
+                    recordDiagnostic("audioFocus", "resume after interruption");
+                    emit("play");
+                }
+                break;
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
+                if (focusMode == FOCUS_MODE_DUCK_RESTORE && playing && !ducked) {
+                    ducked = true;
+                    recordDiagnostic("audioFocus", "duck 0.2");
+                    emit("duck:0.2");
+                } else {
+                    recordDiagnostic("audioFocus", "duck ignored mode=" + focusMode);
+                }
+                break;
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
+                if (focusMode == FOCUS_MODE_KEEP) break;
+                if (playing) {
+                    pausedByFocus = true;
+                    recordDiagnostic("audioFocus", "transient loss, pause then resume");
+                    emitFocusPause();
+                }
+                break;
+            case AudioManager.AUDIOFOCUS_LOSS:
+                focusHeld = false;
+                if (playing) {
+                    pausedByFocus = false;
+                    recordDiagnostic("audioFocus", "permanent loss, pause and yield");
+                    emitFocusPause();
+                }
+                break;
+            default:
+                break;
         }
     };
+
+    /** 焦点触发的暂停：先恢复音量再发 pause，并给 JS 回传留一个识别窗口。 */
+    private void emitFocusPause() {
+        expectingFocusPause = true;
+        if (ducked) {
+            ducked = false;
+            emit("unduck");
+        }
+        emit("pause");
+        mainHandler.postDelayed(() -> expectingFocusPause = false, 2000);
+    }
 
     /** Wired/Bluetooth audio disconnected: pause when the user enabled it. */
     private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
@@ -415,6 +476,15 @@ public class MediaPlaybackService extends MediaBrowserService {
                         updateMetadata();
                     }
                 }
+                if (intent.hasExtra("focusMode")) {
+                    int nextFocusMode = intent.getIntExtra("focusMode", focusMode);
+                    if (nextFocusMode != focusMode) {
+                        focusMode = nextFocusMode;
+                        recordDiagnostic("audioFocus", "mode=" + focusMode);
+                        abandonAudioFocus();
+                        updateAudioFocus();
+                    }
+                }
             }
             updatePlaybackState();
             return START_STICKY;
@@ -467,7 +537,21 @@ public class MediaPlaybackService extends MediaBrowserService {
                 carLyricLine = "";
                 recordDiagnostic("carLyrics", carLyrics ? "on" : "off");
             }
-            playing = intent.getBooleanExtra("playing", playing);
+            int nextFocusMode = intent.getIntExtra("focusMode", focusMode);
+            if (nextFocusMode != focusMode) {
+                focusMode = nextFocusMode;
+                recordDiagnostic("audioFocus", "mode=" + focusMode);
+                // 模式决定 willPauseWhenDucked，必须放弃后按新参数重新申请。
+                abandonAudioFocus();
+            }
+            boolean nextPlaying = intent.getBooleanExtra("playing", playing);
+            if (!nextPlaying && !expectingFocusPause && (pausedByFocus || ducked)) {
+                // 用户主动暂停：清掉中断标记，避免下一次 GAIN 把歌放起来。
+                recordDiagnostic("audioFocus", "user pause clears interruption flags");
+                pausedByFocus = false;
+                ducked = false;
+            }
+            playing = nextPlaying;
             long next = intent.getLongExtra("position", currentPosition());
             long nativePos = currentPosition();
             boolean songChanged = takeSongKey(intent);
@@ -1200,30 +1284,34 @@ public class MediaPlaybackService extends MediaBrowserService {
         }
     }
 
-    /** Request exclusive focus only when the user turns the mix switch off.
-     * A denied request never pauses playback; playback continues without focus. */
+    /**
+     * 仅在「不混音」时申请焦点：混音 = 主动放弃焦点体系（与 md3Music 的忽略模式等价）。
+     * duck 模式下必须 setWillPauseWhenDucked(false)，系统才会派发 -3 让应用自己压音量。
+     */
     private void updateAudioFocus() {
         if (playing && !mixWithOthers) {
             if (focusHeld || audioManager == null) return;
             focusRequestedAt = SystemClock.elapsedRealtime();
             int result;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                if (audioFocusRequest == null) {
-                    AudioAttributes attributes = new AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build();
-                    audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                            .setAudioAttributes(attributes)
-                            .setOnAudioFocusChangeListener(audioFocusListener)
-                            .build();
-                }
-                result = audioManager.requestAudioFocus(audioFocusRequest);
+                AudioAttributes attributes = new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build();
+                AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                        .setAudioAttributes(attributes)
+                        .setOnAudioFocusChangeListener(audioFocusListener)
+                        // true：duck 请求被系统升级成 -2（暂停语义）；false：自己处理 -3。
+                        .setWillPauseWhenDucked(focusMode != FOCUS_MODE_DUCK_RESTORE)
+                        .build();
+                audioFocusRequest = request;
+                result = audioManager.requestAudioFocus(request);
             } else {
                 result = audioManager.requestAudioFocus(audioFocusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
             }
             focusHeld = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
-            recordDiagnostic("audioFocus", "exclusive request " + result + (focusHeld ? "" : ", continue without focus"));
+            recordDiagnostic("audioFocus", "request mode=" + focusMode + " result=" + result
+                    + (focusHeld ? "" : ", continue without focus"));
         } else {
             abandonAudioFocus();
         }
@@ -1242,6 +1330,9 @@ public class MediaPlaybackService extends MediaBrowserService {
 
     private void stopPlayback() {
         playing = false;
+        pausedByFocus = false;
+        ducked = false;
+        expectingFocusPause = false;
         abandonAudioFocus();
         mainHandler.removeCallbacks(progressTicker);
         destroyLyricon();
