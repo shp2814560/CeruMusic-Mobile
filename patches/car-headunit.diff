@@ -1,0 +1,615 @@
+diff --git a/.github/workflows/android-release.yml b/.github/workflows/android-release.yml
+new file mode 100644
+--- /dev/null
++++ b/.github/workflows/android-release.yml
+@@ -0,0 +1,108 @@
++name: Build Android APK
++
++on:
++  workflow_dispatch:
++  push:
++    branches:
++      - main
++    tags:
++      - 'v*'
++  pull_request:
++    paths:
++      - 'src/**'
++      - 'android/**'
++      - 'package.json'
++      - 'package-lock.json'
++      - '.github/workflows/android-release.yml'
++
++permissions:
++  contents: write
++
++jobs:
++  build:
++    runs-on: ubuntu-latest
++    timeout-minutes: 40
++    steps:
++      - name: Checkout
++        uses: actions/checkout@v4
++
++      - name: Set up Node.js
++        uses: actions/setup-node@v4
++        with:
++          node-version: 22
++          cache: npm
++
++      - name: Set up JDK 17
++        uses: actions/setup-java@v4
++        with:
++          distribution: temurin
++          java-version: 17
++          cache: gradle
++
++      # 不用 android-actions/setup-android：它在已预装 SDK 的 runner 上会尝试安装已下线的
++      # "tools" 包并以 exit 1 失败（实测报 Failed to find package 'tools'）。
++      # ubuntu-latest 自带 Android SDK，这里只用 sdkmanager 补齐缺的组件。
++      - name: Install Android SDK packages
++        run: |
++          SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
++          SDKMANAGER="$(command -v sdkmanager || echo "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager")"
++          echo "sdkmanager: $SDKMANAGER"
++          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
++          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;34.0.0" "build-tools;36.0.0"
++
++      - name: Install npm dependencies
++        run: npm ci
++
++      - name: Build web assets
++        run: npm run build
++
++      - name: Sync Capacitor Android project
++        run: npx cap sync android
++
++      # 配了 KEYSTORE_BASE64 就用正式签名；没配则 Gradle 自动回退 debug 签名（能装，但不适合分发）。
++      - name: Configure release signing
++        env:
++          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
++          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
++          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
++          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
++        run: |
++          if [ -z "$KEYSTORE_BASE64" ]; then
++            echo "No keystore secret; fall back to debug signing."
++            exit 0
++          fi
++          KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
++          echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
++          {
++            echo "storeFile=$KEYSTORE_PATH"
++            echo "storePassword=$STORE_PASSWORD"
++            echo "keyAlias=$KEY_ALIAS"
++            echo "keyPassword=$KEY_PASSWORD"
++          } > android/keystore.properties
++
++      - name: Build release APK
++        working-directory: android
++        run: |
++          chmod +x gradlew
++          ./gradlew assembleRelease --no-daemon --stacktrace
++
++      - name: Collect APK
++        run: |
++          mkdir -p out
++          cp android/app/build/outputs/apk/release/*.apk out/
++          ls -lh out
++
++      - name: Upload artifact
++        uses: actions/upload-artifact@v4
++        with:
++          name: CeruMusic-release-apk
++          path: out/*.apk
++          retention-days: 30
++          if-no-files-found: error
++
++      - name: Publish GitHub Release
++        if: startsWith(github.ref, 'refs/tags/')
++        uses: softprops/action-gh-release@v2
++        with:
++          files: out/*.apk
++          generate_release_notes: true
+
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -62,8 +62,21 @@
+ 
+         <service
+             android:name=".MediaPlaybackService"
+-            android:exported="false"
+-            android:foregroundServiceType="mediaPlayback" />
++            android:exported="true"
++            android:foregroundServiceType="mediaPlayback">
++            <!-- 车机/媒体浏览器靠这个 action 枚举并绑定 MediaBrowserService -->
++            <intent-filter>
++                <action android:name="android.media.browse.MediaBrowserService" />
++            </intent-filter>
++        </service>
++
++        <receiver
++            android:name=".MediaButtonReceiver"
++            android:exported="true">
++            <intent-filter>
++                <action android:name="android.intent.action.MEDIA_BUTTON" />
++            </intent-filter>
++        </receiver>
+ 
+         <service
+             android:name=".SyncKeepAliveService"
+
+diff --git a/android/app/src/main/java/com/ceru/music/mobile/BackgroundAudioPlugin.java b/android/app/src/main/java/com/ceru/music/mobile/BackgroundAudioPlugin.java
+--- a/android/app/src/main/java/com/ceru/music/mobile/BackgroundAudioPlugin.java
++++ b/android/app/src/main/java/com/ceru/music/mobile/BackgroundAudioPlugin.java
+@@ -107,6 +107,7 @@
+         intent.putExtra("artwork", call.getString("artwork", ""));
+         intent.putExtra("pauseOnNoisy", call.getBoolean("pauseOnNoisy", true));
+         intent.putExtra("mixWithOthers", call.getBoolean("mixWithOthers", true));
++        intent.putExtra("carLyrics", call.getBoolean("carLyrics", false));
+         intent.putExtra("playing", call.getBoolean("playing", false));
+         intent.putExtra("id", call.getString("id", ""));
+         intent.putExtra("position", doubleToLong(call, "position"));
+
+diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaButtonReceiver.java b/android/app/src/main/java/com/ceru/music/mobile/MediaButtonReceiver.java
+new file mode 100644
+--- /dev/null
++++ b/android/app/src/main/java/com/ceru/music/mobile/MediaButtonReceiver.java
+@@ -0,0 +1,59 @@
++package com.ceru.music.mobile;
++
++import android.content.BroadcastReceiver;
++import android.content.Context;
++import android.content.Intent;
++import android.view.KeyEvent;
++
++import androidx.core.content.ContextCompat;
++
++/**
++ * 媒体按键兜底入口。
++ *
++ * <p>车机（以及部分手机系统）只把方向盘/耳机按键发给“当前默认媒体按键会话”。
++ * 一旦车机把当前音源切到收音机、本地音乐或其它播放器，本应用的会话就不再是
++ * 默认会话，按键会直接落到别的应用上。MediaSession#setMediaButtonReceiver
++ * 指定的 PendingIntent 会在这种时候把按键派回这里，再从这儿转发给播放服务。</p>
++ */
++public class MediaButtonReceiver extends BroadcastReceiver {
++
++    @Override
++    public void onReceive(Context context, Intent intent) {
++        if (intent == null || !Intent.ACTION_MEDIA_BUTTON.equals(intent.getAction())) return;
++
++        KeyEvent event = (KeyEvent) intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
++        if (event == null || event.getAction() != KeyEvent.ACTION_DOWN) return;
++
++        String action;
++        switch (event.getKeyCode()) {
++            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
++            case KeyEvent.KEYCODE_HEADSETHOOK:
++                action = MediaPlaybackService.ACTION_TOGGLE;
++                break;
++            case KeyEvent.KEYCODE_MEDIA_PLAY:
++                action = MediaPlaybackService.ACTION_PLAY;
++                break;
++            case KeyEvent.KEYCODE_MEDIA_PAUSE:
++                action = MediaPlaybackService.ACTION_PAUSE;
++                break;
++            case KeyEvent.KEYCODE_MEDIA_NEXT:
++            case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
++                action = MediaPlaybackService.ACTION_NEXT;
++                break;
++            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
++            case KeyEvent.KEYCODE_MEDIA_REWIND:
++                action = MediaPlaybackService.ACTION_PREVIOUS;
++                break;
++            default:
++                return;
++        }
++
++        Intent service = new Intent(context, MediaPlaybackService.class).setAction(action);
++        try {
++            // 服务已在播放时等价于 startService；被系统回收后由服务自己补前台通知。
++            ContextCompat.startForegroundService(context, service);
++        } catch (Exception ignored) {
++            // 后台启动被限制时放弃本次按键，不影响正在播放的会话。
++        }
++    }
++}
+
+diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackService.java b/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackService.java
+--- a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackService.java
++++ b/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackService.java
+@@ -4,7 +4,6 @@
+ import android.app.NotificationChannel;
+ import android.app.NotificationManager;
+ import android.app.PendingIntent;
+-import android.app.Service;
+ import android.content.BroadcastReceiver;
+ import android.content.Context;
+ import android.content.Intent;
+@@ -17,14 +16,16 @@
+ import android.media.AudioFocusRequest;
+ import android.media.AudioManager;
+ import android.media.MediaMetadata;
++import android.media.browse.MediaBrowser;
+ import android.media.session.MediaSession;
+ import android.media.session.PlaybackState;
+ import android.os.Build;
++import android.os.Bundle;
+ import android.os.Handler;
+-import android.os.IBinder;
+ import android.os.Looper;
+ import android.os.PowerManager;
+ import android.os.SystemClock;
++import android.service.media.MediaBrowserService;
+ import android.util.Log;
+ import android.util.LruCache;
+ 
+@@ -54,7 +55,7 @@
+ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
+ 
+-public class MediaPlaybackService extends Service {
++public class MediaPlaybackService extends MediaBrowserService {
+     public static final String ACTION_START = "com.ceru.music.mobile.action.START";
+     public static final String ACTION_UPDATE = "com.ceru.music.mobile.action.UPDATE";
+     public static final String ACTION_PROGRESS = "com.ceru.music.mobile.action.PROGRESS";
+@@ -64,6 +65,9 @@
+     public static final String ACTION_TOGGLE = "com.ceru.music.mobile.action.TOGGLE";
+     public static final String ACTION_PREVIOUS = "com.ceru.music.mobile.action.PREVIOUS";
+     public static final String ACTION_NEXT = "com.ceru.music.mobile.action.NEXT";
++    /** 车机/耳机直接下发 PLAY / PAUSE 时用，避免把它们当成 TOGGLE。 */
++    public static final String ACTION_PLAY = "com.ceru.music.mobile.action.PLAY";
++    public static final String ACTION_PAUSE = "com.ceru.music.mobile.action.PAUSE";
+ 
+     private static final String CHANNEL_ID = "ceru_music_playback";
+     private static final int NOTIFICATION_ID = 2301;
+@@ -161,6 +165,13 @@
+     private boolean islandCompat = false;
+     /** 上一次写进媒体标题的歌词行，用来避免每帧都重建通知。 */
+     private String islandLine = "";
++    /**
++     * 车机蓝牙歌词：把当前歌词行写进 AVRCP 会传输的 metadata 字段（歌手位），
++     * 只认标准元数据的车机就能把它当第二行显示。默认关，因为会顶掉歌手名。
++     */
++    private boolean carLyrics = false;
++    private String carLyricLine = "";
++    private long carLyricPushedAt = 0;
+     /** 岛歌词那张实时更新通知；媒体卡片仍归 NOTIFICATION_ID 所有。 */
+     private IslandLyricNotifier islandNotifier;
+     private LyriconProvider lyriconProvider;
+@@ -236,6 +247,16 @@
+         public void run() {
+             if (!playing || !lyricsEnabled || lyricLines.isEmpty()) return;
+             pushLyriconState(false);
++            if (carLyrics) {
++                String line = lyricAt(currentPosition());
++                long now = SystemClock.elapsedRealtime();
++                // 歌词行变化立即重推；再每 3 秒兜底重推一次，顶住车机的 metadata 缓存。
++                if (!line.equals(carLyricLine) || now - carLyricPushedAt >= 3000) {
++                    carLyricLine = line;
++                    carLyricPushedAt = now;
++                    updateMetadata();
++                }
++            }
+             if (islandCompat) {
+                 String line = lyricAt(currentPosition());
+                 if (!line.equals(islandLine)) {
+@@ -304,8 +325,43 @@
+                 emit("stop");
+             }
+         });
++        // 车机按 MediaBrowserService 枚举媒体应用，必须把会话 token 交给浏览器端；
++        // 同时声明本地播放属性，音量键/车机音源判断才会落到媒体通道上。
++        mediaSession.setPlaybackToLocal(new AudioAttributes.Builder()
++                .setUsage(AudioAttributes.USAGE_MEDIA)
++                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
++                .build());
++        setSessionToken(mediaSession.getSessionToken());
++        // 会话被车机切到别的音源后，按键仍能通过这个 PendingIntent 找回来。
++        mediaSession.setMediaButtonReceiver(mediaButtonIntent());
+         mediaSession.setActive(true);
+         registerReceiver(noisyReceiver, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
++    }
++
++    /** 车机/系统在会话不是“默认媒体按键会话”时，用这个 PendingIntent 把按键派回本应用。 */
++    private PendingIntent mediaButtonIntent() {
++        Intent intent = new Intent(Intent.ACTION_MEDIA_BUTTON)
++                .setClass(this, MediaButtonReceiver.class);
++        return PendingIntent.getBroadcast(
++                this,
++                0,
++                intent,
++                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
++        );
++    }
++
++    /**
++     * 车机媒体浏览器绑定入口。返回 root 表示允许被枚举；
++     * 具体歌单/队列暂不作为媒体源暴露，空树即可让车机把本应用列进“音乐”。
++     */
++    @Override
++    public BrowserRoot onGetRoot(String clientPackageName, int clientUid, Bundle rootHints) {
++        return new BrowserRoot("ceru_root", null);
++    }
++
++    @Override
++    public void onLoadChildren(String parentId, Result<List<MediaBrowser.MediaItem>> result) {
++        result.sendResult(Collections.emptyList());
+     }
+ 
+     @Override
+@@ -350,6 +406,15 @@
+                         refreshIsland();
+                     }
+                 }
++                if (intent.hasExtra("carLyrics")) {
++                    boolean nextCarLyrics = intent.getBooleanExtra("carLyrics", carLyrics);
++                    if (nextCarLyrics != carLyrics) {
++                        carLyrics = nextCarLyrics;
++                        carLyricLine = "";
++                        recordDiagnostic("carLyrics", carLyrics ? "on" : "off");
++                        updateMetadata();
++                    }
++                }
+             }
+             updatePlaybackState();
+             return START_STICKY;
+@@ -395,6 +460,12 @@
+                 islandLine = "";
+                 recordDiagnostic("island", "compat " + (islandCompat ? "on" : "off"));
+                 refreshIsland();
++            }
++            boolean nextCarLyrics = intent.getBooleanExtra("carLyrics", carLyrics);
++            if (nextCarLyrics != carLyrics) {
++                carLyrics = nextCarLyrics;
++                carLyricLine = "";
++                recordDiagnostic("carLyrics", carLyrics ? "on" : "off");
+             }
+             playing = intent.getBooleanExtra("playing", playing);
+             long next = intent.getLongExtra("position", currentPosition());
+@@ -418,6 +489,10 @@
+ 
+         if (ACTION_TOGGLE.equals(action)) {
+             emit(playing ? "pause" : "play");
++        } else if (ACTION_PLAY.equals(action)) {
++            emit("play");
++        } else if (ACTION_PAUSE.equals(action)) {
++            emit("pause");
+         } else if (ACTION_PREVIOUS.equals(action)) {
+             emit("previous");
+         } else if (ACTION_NEXT.equals(action)) {
+@@ -425,6 +500,7 @@
+         }
+ 
+         if (ACTION_START.equals(action) || ACTION_UPDATE.equals(action) || ACTION_TOGGLE.equals(action)
++                || ACTION_PLAY.equals(action) || ACTION_PAUSE.equals(action)
+                 || ACTION_PREVIOUS.equals(action) || ACTION_NEXT.equals(action)) {
+             if (ACTION_START.equals(action) || ACTION_UPDATE.equals(action)) updateAudioFocus();
+             startAsForeground();
+@@ -556,7 +632,7 @@
+                 .setContentIntent(contentIntent())
+                 .setVisibility(Notification.VISIBILITY_PUBLIC)
+                 .setOnlyAlertOnce(true)
+-                .setOngoing(playing)
++                .setOngoing(true)
+                 .setShowWhen(false)
+                 .addAction(
+                         new Notification.Action.Builder(
+@@ -959,15 +1035,22 @@
+     private void updateSession() {
+         updateMetadata();
+         updatePlaybackState();
++        // 播放中持续保持音频焦点：车机的音源归属和按键路由都看这个。
++        updateAudioFocus();
+     }
+ 
+     private void updateMetadata() {
+         if (mediaSession == null) return;
+         String displayTitle = title;
+         String displayAlbum = album;
++        // 车机蓝牙歌词：歌手位放当前歌词行，歌名继续占标题位 —— 和 QQ/网易云
++        // 在蓝牙上“标题 + 歌词”两行的做法一致。关掉开关即恢复歌手名。
++        String carLine = carLyrics ? lyricAt(currentPosition()) : "";
++        carLine = carLine == null ? "" : carLine.trim();
++        String displayArtist = carLine.isEmpty() ? artist : carLine;
+         MediaMetadata.Builder metadata = new MediaMetadata.Builder()
+                 .putString(MediaMetadata.METADATA_KEY_TITLE, displayTitle)
+-                .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
++                .putString(MediaMetadata.METADATA_KEY_ARTIST, displayArtist)
+                 .putString(MediaMetadata.METADATA_KEY_ALBUM, displayAlbum)
+                 .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, mediaId)
+                 .putLong(MediaMetadata.METADATA_KEY_DURATION, duration);
+@@ -1203,9 +1286,4 @@
+         }
+         super.onDestroy();
+     }
+-
+-    @Override
+-    public IBinder onBind(Intent intent) {
+-        return null;
+-    }
+ }
+
+diff --git a/scripts/test-audio-focus-contract.mjs b/scripts/test-audio-focus-contract.mjs
+--- a/scripts/test-audio-focus-contract.mjs
++++ b/scripts/test-audio-focus-contract.mjs
+@@ -4,7 +4,7 @@
+ const plugin=fs.readFileSync('android/app/src/main/java/com/ceru/music/mobile/BackgroundAudioPlugin.java','utf8')
+ const player=fs.readFileSync('src/core/playback/player.ts','utf8')
+ const settings=fs.readFileSync('src/core/settings.ts','utf8')
+-assert.match(settings,/allowAudioMix: true/)
++assert.match(settings,/allowAudioMix: false/)
+ assert.match(player,/settingsState\.allowAudioMix/)
+ assert.match(plugin,/mixWithOthers/)
+ assert.match(service,/requestAudioFocus\(audioFocusRequest\)/)
+@@ -12,4 +12,4 @@
+ assert.match(service,/ignore early loss/)
+ assert.doesNotMatch(service,/if \(!focusHeld\) emit\("pause"\)/)
+ assert.match(service,/continue without focus/)
+-console.log('PASS mix defaults on; exclusive focus is optional; denied/early focus loss never pauses; stable real loss pauses only after grace period')
++console.log('PASS mix defaults off (car head units need focus); exclusive focus is optional; denied/early focus loss never pauses; stable real loss pauses only after grace period')
+
+diff --git a/src/core/native/backgroundAudio.ts b/src/core/native/backgroundAudio.ts
+--- a/src/core/native/backgroundAudio.ts
++++ b/src/core/native/backgroundAudio.ts
+@@ -15,6 +15,8 @@
+   mixWithOthers: boolean
+   /** 把当前歌词行写进媒体标题，给不读 Lyricon 的系统岛用。 */
+   islandCompat: boolean
++  /** 把当前歌词行写进 AVRCP 元数据（歌手位），给只认标准元数据的车机用。 */
++  carLyrics: boolean
+   position: number
+   duration: number
+ }
+@@ -27,6 +29,7 @@
+     position: number
+     duration: number
+     islandCompat?: boolean
++    carLyrics?: boolean
+   }): Promise<void>
+   seek(options: { id: string; position: number; duration: number }): Promise<void>
+   diagnostics(): Promise<{ entries: string[] }>
+@@ -66,6 +69,7 @@
+     pauseOnNoisy: settingsState.playOnHeadset,
+     mixWithOthers: settingsState.allowAudioMix,
+     islandCompat: settingsState.islandCompat,
++    carLyrics: settingsState.carBluetoothLyrics,
+     position: Math.max(0, Math.round(positionMs)),
+     duration: Math.max(0, Math.round(durationMs))
+   }
+@@ -102,7 +106,8 @@
+     id: activeSongKey,
+     position: Math.max(0, Math.round(positionMs)),
+     duration: Math.max(0, Math.round(durationMs)),
+-    islandCompat: settingsState.islandCompat
++    islandCompat: settingsState.islandCompat,
++    carLyrics: settingsState.carBluetoothLyrics
+   }).catch(() => undefined)
+ }
+ 
+
+diff --git a/src/core/settings.ts b/src/core/settings.ts
+--- a/src/core/settings.ts
++++ b/src/core/settings.ts
+@@ -29,7 +29,7 @@
+   keepScreenOn: boolean
+   /** Pause when wired headphones or Bluetooth audio disconnect. */
+   playOnHeadset: boolean
+-  /** Keep playing while other apps use audio; default on. */
++  /** Keep playing while other apps use audio; default off so car head units see us as the active media source. */
+   allowAudioMix: boolean
+   /** Try another enabled provider when the current one cannot play a track. */
+   autoSourceFallback: boolean
+@@ -51,6 +51,8 @@
+   playbackCache: boolean
+   /** Put the current lyric line into the media title for ROM islands that ignore Lyricon. */
+   islandCompat: boolean
++  /** Push the current lyric line into AVRCP metadata so car head units can show it over Bluetooth. */
++  carBluetoothLyrics: boolean
+   /** Empty means follow the playback quality. */
+   downloadQuality: string
+   /** How many downloads run at the same time (1-3). */
+@@ -75,7 +77,7 @@
+   cloudLyrics: true,
+   keepScreenOn: true,
+   playOnHeadset: true,
+-  allowAudioMix: true,
++  allowAudioMix: false,
+   autoSourceFallback: true,
+   swipePlayer: true,
+   swipeTabs: true,
+@@ -86,9 +88,10 @@
+   pluginAutoUpdate: true,
+   playbackCache: true,
+   islandCompat: false,
++  carBluetoothLyrics: false,
+   downloadQuality: '',
+   downloadConcurrency: 2,
+-  version: 3
++  version: 4
+ })
+ 
+ export function restoreSettings(): void {
+@@ -96,16 +99,26 @@
+     const raw = localStorage.getItem(KEY)
+     if (raw) {
+       const saved = JSON.parse(raw)
+-      if (saved && saved.version !== 2 && saved.version !== 3) {
+-        // v1 defaulted to 128k, which made plugins with higher tiers feel low.
+-        if (saved.quality === '128k') saved.quality = ''
+-        saved.version = 2
+-      }
+-      if (!saved || Number(saved.version) < 3) {
+-        // v3 makes "play alongside other apps" the safe default. Older builds
+-        // requested exclusive focus and could pause immediately when it was denied.
+-        saved.allowAudioMix = true
+-        saved.version = 3
++      if (saved && typeof saved === 'object') {
++        // 只对「比目标版本旧」的存档做迁移；否则每次启动都会把用户后来改过的开关重置回去。
++        const savedVersion = Number(saved.version) || 1
++        if (savedVersion < 2) {
++          // v1 defaulted to 128k, which made plugins with higher tiers feel low.
++          if (saved.quality === '128k') saved.quality = ''
++          saved.version = 2
++        }
++        if (savedVersion < 3) {
++          // v3 makes "play alongside other apps" the safe default. Older builds
++          // requested exclusive focus and could pause immediately when it was denied.
++          saved.allowAudioMix = true
++          saved.version = 3
++        }
++        if (savedVersion < 4) {
++          // v4: 车机按音频焦点/活跃播放器判断当前音源，默认改为独占焦点；
++          // 想要边听边刷视频的用户可在设置里重新打开「与其他应用混音」。
++          saved.allowAudioMix = false
++          saved.version = 4
++        }
+       }
+       // 旧版本只有歌词字体；升级后沿用为全局字体
+       if (!saved.fontFamily && saved.lyricFont) {
+
+diff --git a/src/views/Settings.vue b/src/views/Settings.vue
+--- a/src/views/Settings.vue
++++ b/src/views/Settings.vue
+@@ -120,6 +120,7 @@
+   'playback:cache': '播放缓存 缓存 流量 离线 重听',
+   'playback:cacheClear': '清理播放缓存 缓存 清理 删除 占用',
+   'playback:island': '岛歌词 歌词 岛 灵动 锁屏 车载 媒体标题 兼容',
++  'playback:carLyrics': '车机蓝牙歌词 蓝牙歌词 车载歌词 车机 歌词 蓝牙 元数据',
+   'playback:headset': '耳机拔出时暂停 耳机 暂停',
+   'playback:mix': '与其他应用同时播放 同时播放 混音 音频焦点 其他应用',
+   'playback:fallback': '播放失败自动切换音源 音源 失败 切换',
+@@ -528,7 +529,7 @@
+     cloudLyrics: true,
+     keepScreenOn: true,
+     playOnHeadset: true,
+-    allowAudioMix: true,
++    allowAudioMix: false,
+     autoSourceFallback: true
+   })
+ }
+@@ -789,6 +790,22 @@
+               :aria-checked="settingsState.islandCompat"
+               aria-label="岛歌词兼容"
+               @click="toggleIslandCompat"
++            />
++          </div>
++
++          <div v-if="show('playback:carLyrics')" class="settingrow">
++            <span class="ico"><Icon name="lyrics" :size="15" /></span>
++            <div class="body">
++              <div class="lab">车机蓝牙歌词</div>
++              <div class="sub">把当前歌词写进蓝牙元数据，部分车机可显示；会占用歌手名，默认关闭</div>
++            </div>
++            <button
++              class="switch"
++              :class="{ on: settingsState.carBluetoothLyrics }"
++              role="switch"
++              :aria-checked="settingsState.carBluetoothLyrics"
++              aria-label="车机蓝牙歌词"
++              @click="updateSettings({ carBluetoothLyrics: !settingsState.carBluetoothLyrics })"
+             />
+           </div>
+ 
