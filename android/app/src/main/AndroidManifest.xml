@@ -64,9 +64,10 @@
             android:name=".MediaPlaybackService"
             android:exported="true"
             android:foregroundServiceType="mediaPlayback">
-            <!-- 车机/媒体浏览器靠这个 action 枚举并绑定 MediaBrowserService -->
             <intent-filter>
                 <action android:name="android.media.browse.MediaBrowserService" />
+                <action android:name="com.vivo.musicwidgetmix.support.service" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </service>
 

@@ -13,6 +13,7 @@ import { catalogCategories, catalogState, reconcileCatalogVersion, refreshCatalo
 import { usePullToRefresh } from '@/core/ui/pullToRefresh'
 import { musicFreeCatalogState, refreshMusicFreeCatalog, musicFreeCatalogManifest } from '@/core/plugin/musicfree-catalog'
 import { lxCatalogState, refreshLxCatalog } from '@/core/plugin/lx-catalog-list'
+import { ceru3CatalogState, refreshCeru3Catalog } from '@/core/plugin/ceru3-catalog'
 import type { ImportFormat } from '@/core/plugin/formats'
 import { allProviders, applyPluginUpdate, comparePluginVersions, disablePlugin, enablePlugin, fetchPluginCode, getPluginConfig,
   inspectPlugin, installPlugin, pluginState, preparePluginCode, previewPluginUpdate, removePlugin,
@@ -23,17 +24,20 @@ type Dialog = 'fetch' | 'import' | 'detail' | 'install' | 'sources' | 'source' |
 type Pending = { code: string; manifest: any; sourceUrl?: string; origin: 'market' | 'url' | 'file'; item?: CatalogItem; update?: PluginUpdateCandidate; existing?: PluginDescriptor }
 const router = useRouter(), route = useRoute()
 const installedView = ref<'platforms'|'plugins'>('platforms')
-const pluginFormat=ref<'ceru'|'musicfree'|'all'>('ceru')
+const pluginFormat=ref<'ceru'|'ceru3'|'musicfree'|'all'>('ceru')
 const importFormat=ref<ImportFormat>('auto')
 const marketItems=computed(()=>pluginFormat.value==='musicfree'
   ? musicFreeCatalogState.items
-  : pluginFormat.value==='all'
-    ? [...catalogState.items,...lxCatalogState.items,...musicFreeCatalogState.items]
-    : [...catalogState.items,...lxCatalogState.items])
+  : pluginFormat.value==='ceru3'
+    ? ceru3CatalogState.items
+    : pluginFormat.value==='all'
+      ? [...catalogState.items,...lxCatalogState.items,...ceru3CatalogState.items,...musicFreeCatalogState.items]
+      : [...catalogState.items,...lxCatalogState.items])
 function formatName(format?:string):string{return format==='musicfree'?'MusicFree':format==='lx'?'LX':format==='ceru3'?'澜音 v3':'Ceru v2'}
 async function refreshMarket(force=false):Promise<void>{
   if(pluginFormat.value==='musicfree')await refreshMusicFreeCatalog(force,catalogState.line)
-  else if(pluginFormat.value==='all')await Promise.all([refreshCatalog(force),refreshLxCatalog(force,catalogState.line),refreshMusicFreeCatalog(force,catalogState.line)])
+  else if(pluginFormat.value==='ceru3')await refreshCeru3Catalog(force,catalogState.line)
+  else if(pluginFormat.value==='all')await Promise.all([refreshCatalog(force),refreshLxCatalog(force,catalogState.line),refreshCeru3Catalog(force,catalogState.line),refreshMusicFreeCatalog(force,catalogState.line)])
   else await Promise.all([refreshCatalog(force),refreshLxCatalog(force,catalogState.line)])
 }
 const tab = ref<'discover' | 'installed' | 'updates'>('discover'), search = ref(''), category = ref('常用音乐')
@@ -84,6 +88,21 @@ const catalogItems = computed(() => marketItems.value.filter(p => (category.valu
   `${p.name} ${p.description}`.toLowerCase().includes(search.value.trim().toLowerCase()))
   .sort((a, b) => catalogRank(a) - catalogRank(b)))
 const installedItems = computed(() => installed.value.filter(p => `${p.name} ${p.providers.map(x => x.name).join(' ')}`.toLowerCase().includes(search.value.trim().toLowerCase())))
+const batchSelecting = ref(false)
+const batchSelected = ref<string[]>([])
+const batchAllSelected = computed(() => installedItems.value.length > 0 && installedItems.value.every(p => batchSelected.value.includes(p.pluginId)))
+function toggleBatchSelecting(): void {
+  batchSelecting.value = !batchSelecting.value
+  batchSelected.value = []
+}
+function toggleBatchPlugin(plugin: PluginDescriptor): void {
+  batchSelected.value = batchSelected.value.includes(plugin.pluginId)
+    ? batchSelected.value.filter(id => id !== plugin.pluginId)
+    : [...batchSelected.value, plugin.pluginId]
+}
+function toggleBatchAll(): void {
+  batchSelected.value = batchAllSelected.value ? [] : installedItems.value.map(p => p.pluginId)
+}
 type PlatformMember = { plugin:PluginDescriptor; provider:ProviderHandle }
 type PlatformGroup = {id:string;name:string;members:PlatformMember[]}
 const platformNames:Record<string,string>={qq:'QQ音乐',kuwo:'酷我音乐',kugou:'酷狗音乐',netease:'网易云音乐',migu:'咪咕音乐',qishui:'汽水音乐',bilibili:'B站'}
@@ -363,6 +382,33 @@ async function uninstall(plugin: PluginDescriptor): Promise<void> {
   busy.value = plugin.pluginId
   try { await removePlugin(plugin.pluginId); info.value = `${plugin.name} 已卸载`; if(selectedPlugin.value?.pluginId===plugin.pluginId){busy.value='';close()} } catch (e: any) { error.value = e.message } finally { busy.value = '' }
 }
+async function uninstallSelected(): Promise<void> {
+  const picked = installedItems.value.filter(p => batchSelected.value.includes(p.pluginId))
+  if (!picked.length || busy.value) return
+  const ok = await confirmAction({
+    title: `卸载所选的 ${picked.length} 个插件？`,
+    body: '会移除这些插件、配置与关联登录状态；不删除你的本机歌曲、收藏或歌单。',
+    confirmText: '卸载所选',
+    danger: true
+  })
+  if (!ok) return
+  busy.value = 'batch-uninstall'
+  let removed = 0
+  const failures: string[] = []
+  for (const plugin of picked) {
+    try {
+      await removePlugin(plugin.pluginId)
+      removed += 1
+    } catch (error: any) {
+      failures.push(`${plugin.name}：${error?.message || '卸载失败'}`)
+    }
+  }
+  batchSelecting.value = false
+  batchSelected.value = []
+  busy.value = ''
+  info.value = `已卸载 ${removed} 个插件`
+  if (failures.length) error.value = failures.join('\n')
+}
 async function checkOne(plugin: PluginDescriptor): Promise<void> {
   busy.value = 'check'; error.value = ''
   try {
@@ -466,9 +512,12 @@ watch(()=>[route.path,route.query.tab,route.query.select],()=>{if(route.path==='
 onMounted(() => { void refreshCatalog(); void refreshLxCatalog(); document.addEventListener('keydown', onKey) })
 const pull = usePullToRefresh(async () => {
   await refreshMarket(true)
-  const errors = [pluginFormat.value !== 'musicfree' && catalogState.error,
-    pluginFormat.value !== 'musicfree' && lxCatalogState.error,
-    pluginFormat.value !== 'ceru' && musicFreeCatalogState.error].filter(Boolean)
+  const errors = [
+    pluginFormat.value !== 'musicfree' && pluginFormat.value !== 'ceru3' && catalogState.error,
+    pluginFormat.value !== 'musicfree' && pluginFormat.value !== 'ceru3' && lxCatalogState.error,
+    (pluginFormat.value === 'ceru3' || pluginFormat.value === 'all') && ceru3CatalogState.error,
+    pluginFormat.value !== 'ceru' && pluginFormat.value !== 'ceru3' && musicFreeCatalogState.error
+  ].filter(Boolean)
   if (errors.length) throw new Error(errors.join('；'))
 })
 watch(pluginFormat,()=>void refreshMarket())
@@ -485,26 +534,27 @@ onUnmounted(() => { downloadController?.abort(); if (dialog.value) document.body
       <div class="market-search"><Icon name="search" :size="17" /><input v-model="search" type="search" aria-label="搜索音源" placeholder="搜索音源名称或平台" /></div>
       <div v-if="tab!=='installed'" class="market-tabs" role="tablist"><button :class="{ active: tab === 'discover' }" @click="showMarketTab('discover')">发现</button><button @click="showMarketTab('installed')">已安装 {{ installed.length }}</button><button :class="{ active: tab === 'updates' }" @click="showMarketTab('updates')">更新 {{ candidates.length || '' }}</button></div>
       <template v-if="tab === 'discover'">
-        <div class="installed-view-tabs" role="group" aria-label="音源格式"><button :class="{active:pluginFormat==='ceru'}" @click="pluginFormat='ceru'">澜音 / LX</button><button :class="{active:pluginFormat==='musicfree'}" @click="pluginFormat='musicfree'">MusicFree</button><button :class="{active:pluginFormat==='all'}" @click="pluginFormat='all'">全部格式</button></div>
-        <p v-if="pluginFormat!=='musicfree'&&lxCatalogState.error" class="notice error">{{ lxCatalogState.error }}</p>
-        <p v-if="pluginFormat!=='ceru'&&musicFreeCatalogState.error" class="notice error">{{ musicFreeCatalogState.error }}</p>
+        <div class="installed-view-tabs" role="group" aria-label="音源格式"><button :class="{active:pluginFormat==='ceru'}" @click="pluginFormat='ceru'">澜音 / LX</button><button :class="{active:pluginFormat==='ceru3'}" @click="pluginFormat='ceru3'">澜音 v3</button><button :class="{active:pluginFormat==='musicfree'}" @click="pluginFormat='musicfree'">MusicFree</button><button :class="{active:pluginFormat==='all'}" @click="pluginFormat='all'">全部格式</button></div>
+        <p v-if="pluginFormat!=='musicfree'&&pluginFormat!=='ceru3'&&lxCatalogState.error" class="notice error">{{ lxCatalogState.error }}</p>
+        <p v-if="(pluginFormat==='ceru3'||pluginFormat==='all')&&ceru3CatalogState.error" class="notice error">{{ ceru3CatalogState.error }}</p>
+        <p v-if="pluginFormat!=='ceru'&&pluginFormat!=='ceru3'&&musicFreeCatalogState.error" class="notice error">{{ musicFreeCatalogState.error }}</p>
 
         <div class="market-categories"><button v-for="c in [...catalogCategories, '全部']" :key="c" :class="{ active: category === c }" @click="category = c">{{ c }}</button></div>
-        <div class="market-section"><h3>{{ category === '常用音乐' ? '常用平台' : category }} <small>{{ catalogItems.length }} 个插件</small></h3><button :disabled="catalogState.loading" @click="refreshMarket(true)"><Icon name="refresh" :size="13" />{{ catalogState.loading ? '刷新中' : '刷新目录' }}</button></div>
-        <p v-if="catalogState.error" class="market-warning">{{ catalogState.error }}</p>
+        <div class="market-section"><h3>{{ category === '常用音乐' ? '常用平台' : category }} <small>{{ catalogItems.length }} 个插件</small></h3><button :disabled="catalogState.loading||ceru3CatalogState.loading" @click="refreshMarket(true)"><Icon name="refresh" :size="13" />{{ catalogState.loading||ceru3CatalogState.loading ? '刷新中' : '刷新目录' }}</button></div>
+        <p v-if="pluginFormat!=='musicfree'&&pluginFormat!=='ceru3'&&catalogState.error" class="market-warning">{{ catalogState.error }}</p>
         <div class="market-grid">
           <article v-for="item in catalogItems" :key="item.key" class="catalog-card">
             <button class="catalog-card-head" @click="openDetail(item)">
               <span class="market-monogram" :style="identity(item.manifestId, item.name).style">{{ identity(item.manifestId, item.name).label }}</span>
               <span class="catalog-card-copy">
                 <span class="catalog-card-title"><strong>{{ item.name }}</strong><small>v{{ item.version }}</small></span>
-                <span class="catalog-card-desc"><span class="catalog-card-desc-text">{{ item.format === 'musicfree' ? 'MusicFree 兼容 · 未检测' : item.format === 'lx' ? '多平台音源 · 未检测' : '社区音源 · 未检测' }}</span><span class="format-badge">{{ formatName(item.format) }}</span></span>
+                <span class="catalog-card-desc"><span class="catalog-card-desc-text">{{ item.format === 'musicfree' ? 'MusicFree 兼容 · 未检测' : item.format === 'lx' ? '多平台音源 · 未检测' : item.format === 'ceru3' ? '澜音 v3 · 未检测' : '社区音源 · 未检测' }}</span><span class="format-badge">{{ formatName(item.format) }}</span></span>
               </span>
             </button>
             <div class="catalog-foot"><button :disabled="!!busy" @click="installedFor(item) ? showMarketTab('installed') : getItem(item)">{{ installedFor(item) ? '已安装' : '获取' }}</button></div>
           </article>
         </div>
-        <p class="market-caption catalog-sync">{{ catalogState.builtin ? '显示随包目录 · 可获取文件后核对' : '目录已同步 · ' + new Date(catalogState.cachedAt).toLocaleDateString() }}</p><div v-if="!catalogItems.length" class="empty"><h3>没有匹配的音源</h3><p>换一个分类或名称试试。</p></div>
+        <p class="market-caption catalog-sync">{{ pluginFormat==='ceru3' ? (ceru3CatalogState.cachedAt ? 'v3 目录已同步 · ' + new Date(ceru3CatalogState.cachedAt).toLocaleDateString() : '显示随包 v3 目录 · 可刷新') : catalogState.builtin ? '显示随包目录 · 可获取文件后核对' : '目录已同步 · ' + new Date(catalogState.cachedAt).toLocaleDateString() }}</p><div v-if="!catalogItems.length" class="empty"><h3>没有匹配的音源</h3><p>换一个分类或名称试试。</p></div>
         <div class="market-section"><h3>按听歌场景选择</h3></div><div class="market-scenes"><button v-for="c in ['常用音乐', 'DJ电音', '听书电台']" :key="c" :disabled="!!busy" @click="openScene(c)">{{ c }}<small>按需勾选，不装整个仓库</small><Icon name="chevron" :size="14" /></button></div>
         <button class="btn btn-ghost btn-block mt14" @click="open('repo')">仓库、线路与更新设置</button>
       </template>
@@ -527,12 +577,20 @@ onUnmounted(() => { downloadController?.abort(); if (dialog.value) document.body
         </template>
         <template v-else>
           <div class="b-stats"><div><strong>{{ installed.length }}</strong><small>已安装</small></div><div><strong>{{ runningPluginCount }}</strong><small>已启用</small></div><div><button class="b-update-stat" aria-label="查看更新预览" :disabled="!checkedUpdates&&!candidates.length" @click="showMarketTab('updates')"><strong>{{ candidates.length?candidates.length:checkedUpdates&&!Object.keys(updateErrors).length?0:'—' }}</strong><small>{{ candidates.length||checkedUpdates&&!Object.keys(updateErrors).length?'待更新':checkedUpdates?'部分检查失败':'更新未检查' }}</small></button></div></div>
+          <div class="b-batch-bar">
+            <button class="b-text-button" :disabled="!!busy||!installedItems.length" @click="toggleBatchSelecting">{{ batchSelecting ? '取消批量' : '批量管理' }}</button>
+            <template v-if="batchSelecting">
+              <button class="b-text-button" @click="toggleBatchAll">{{ batchAllSelected ? '取消全选' : '全选' }}</button>
+              <button class="b-text-button danger" :disabled="!batchSelected.length||!!busy" @click="uninstallSelected">{{ busy==='batch-uninstall' ? '卸载中…' : `卸载 ${batchSelected.length}` }}</button>
+            </template>
+          </div>
           <div v-if="installedItems.length" class="b-plugin-list">
-            <article v-for="plugin in installedItems" :key="plugin.pluginId" class="installed-card b-plugin-row" :data-plugin-id="plugin.manifestId">
+            <article v-for="plugin in installedItems" :key="plugin.pluginId" class="installed-card b-plugin-row" :class="{batch:batchSelecting,selected:batchSelecting&&batchSelected.includes(plugin.pluginId)}" :data-plugin-id="plugin.manifestId">
+              <span v-if="batchSelecting" class="b-batch-check" :class="{on:batchSelected.includes(plugin.pluginId)}" role="checkbox" :aria-checked="batchSelected.includes(plugin.pluginId)" :aria-label="'选择 '+plugin.name"><Icon v-if="batchSelected.includes(plugin.pluginId)" name="check" :size="13" /></span>
               <span class="b-monogram" :style="pluginIdentity(plugin).style">{{ pluginIdentity(plugin).label }}</span>
-              <button class="b-row-text b-plugin-summary" :aria-label="'查看 '+plugin.name+' 插件信息'" @click="showPlugin(plugin)"><strong :title="plugin.name">{{ plugin.name }}</strong><small :class="{failed:!!plugin.loadError}">{{ formatName(plugin.format) }} · v{{ plugin.version }}{{ plugin.providers.length>1?' · '+pluginPlatforms(plugin).length+' 平台':'' }}{{ plugin.loadError?' · 加载失败':'' }}</small></button>
-              <button class="b-switch" role="switch" :aria-label="'启停 '+plugin.name" :aria-checked="plugin.running" :disabled="!!busy" @click="toggle(plugin)"><span :class="{on:plugin.running}"><i /></span></button>
-              <button class="b-plugin-more" :aria-label="'管理 '+plugin.name+' 插件'" @click="showPlugin(plugin)"><Icon name="more" :size="18" /></button>
+              <button class="b-row-text b-plugin-summary" :aria-label="batchSelecting ? '选择 '+plugin.name : '查看 '+plugin.name+' 插件信息'" @click="batchSelecting ? toggleBatchPlugin(plugin) : showPlugin(plugin)"><strong :title="plugin.name">{{ plugin.name }}</strong><small :class="{failed:!!plugin.loadError}">{{ formatName(plugin.format) }} · v{{ plugin.version }}{{ plugin.providers.length>1?' · '+pluginPlatforms(plugin).length+' 平台':'' }}{{ plugin.loadError?' · 加载失败':'' }}</small></button>
+              <button v-if="!batchSelecting" class="b-switch" role="switch" :aria-label="'启停 '+plugin.name" :aria-checked="plugin.running" :disabled="!!busy" @click="toggle(plugin)"><span :class="{on:plugin.running}"><i /></span></button>
+              <button v-if="!batchSelecting" class="b-plugin-more" :aria-label="'管理 '+plugin.name+' 插件'" @click="showPlugin(plugin)"><Icon name="more" :size="18" /></button>
             </article>
           </div>
           <div v-else class="empty"><h3>{{ installed.length?'没有匹配的插件':'还没有安装音源' }}</h3><button class="btn btn-tonal" @click="showMarketTab('discover')">去发现音源</button></div>
@@ -611,7 +669,7 @@ onUnmounted(() => { downloadController?.abort(); if (dialog.value) document.body
 </template>
 
 <style scoped>
-.installed-view-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding:4px;background:var(--surface-2);border-radius:12px;margin:12px 0 16px}.installed-view-tabs button{display:flex;align-items:center;justify-content:center;min-width:0;min-height:44px;margin:0;padding:10px 12px;background:none;border:0;font:inherit;font-size:13px;line-height:20px;letter-spacing:normal;white-space:nowrap;text-align:center;color:var(--ink-3);border-radius:9px}.installed-view-tabs button:focus-visible{outline:2px solid var(--brand-strong);outline-offset:-2px}.installed-view-tabs .active{background:var(--surface);color:var(--brand-strong);font-weight:650;box-shadow:0 2px 7px #00008}.installed-view-tabs[aria-label="音源格式"]{grid-template-columns:repeat(3,minmax(0,1fr))}.platform-card{border:1px solid var(--line);border-radius:18px;padding:16px;margin:12px 0;background:var(--surface)}.platform-card header{display:flex;gap:11px;align-items:center;padding-bottom:13px;border-bottom:1px solid var(--line)}.platform-card h3{font-size:17px;margin:0}.platform-card header p{font-size:11px;color:var(--ink-3);margin:6px 0 0}.platform-member{display:flex;gap:10px;align-items:center;padding:14px 0}.member-info{flex:1;min-width:0}.member-info strong{display:block;font-size:14px}.member-info small{display:block;font-size:10px;color:var(--ink-3);line-height:1.8;margin:5px 0}.member-selected{font-size:10px;color:var(--brand-strong);margin-left:7px}.platform-member-actions{display:flex;align-items:center;gap:5px;flex-wrap:wrap;border-top:1px solid var(--line);font-size:11px;padding-top:6px}.platform-member-actions small{color:var(--ink-3);margin-right:auto}.platform-member-actions button{min-height:44px;border:0;background:none;color:var(--ink-2);font:inherit;padding:6px}
+.installed-view-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding:4px;background:var(--surface-2);border-radius:12px;margin:12px 0 16px}.installed-view-tabs button{display:flex;align-items:center;justify-content:center;min-width:0;min-height:44px;margin:0;padding:10px 12px;background:none;border:0;font:inherit;font-size:13px;line-height:20px;letter-spacing:normal;white-space:nowrap;text-align:center;color:var(--ink-3);border-radius:9px}.installed-view-tabs button:focus-visible{outline:2px solid var(--brand-strong);outline-offset:-2px}.installed-view-tabs .active{background:var(--surface);color:var(--brand-strong);font-weight:650;box-shadow:0 2px 7px #00008}.installed-view-tabs[aria-label="音源格式"]{grid-template-columns:repeat(2,minmax(0,1fr))}.platform-card{border:1px solid var(--line);border-radius:18px;padding:16px;margin:12px 0;background:var(--surface)}.platform-card header{display:flex;gap:11px;align-items:center;padding-bottom:13px;border-bottom:1px solid var(--line)}.platform-card h3{font-size:17px;margin:0}.platform-card header p{font-size:11px;color:var(--ink-3);margin:6px 0 0}.platform-member{display:flex;gap:10px;align-items:center;padding:14px 0}.member-info{flex:1;min-width:0}.member-info strong{display:block;font-size:14px}.member-info small{display:block;font-size:10px;color:var(--ink-3);line-height:1.8;margin:5px 0}.member-selected{font-size:10px;color:var(--brand-strong);margin-left:7px}.platform-member-actions{display:flex;align-items:center;gap:5px;flex-wrap:wrap;border-top:1px solid var(--line);font-size:11px;padding-top:6px}.platform-member-actions small{color:var(--ink-3);margin-right:auto}.platform-member-actions button{min-height:44px;border:0;background:none;color:var(--ink-2);font:inherit;padding:6px}
 
 .scope-footer{font-size:13px;color:var(--brand-strong);font-weight:650;margin:15px 0 10px}.scope-summary{background:var(--tint-soft);border-radius:15px;padding:15px}.scope-summary strong{font-size:17px}.scope-summary p{font-size:12px;color:var(--ink-3);margin:8px 0 0}
 
@@ -646,6 +704,7 @@ onUnmounted(() => { downloadController?.abort(); if (dialog.value) document.body
 .b-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));background:var(--tint-soft);border-radius:13px;margin:0 0 14px;padding:14px 5px}.b-stats>div{display:flex;flex-direction:column;align-items:center;gap:5px;border-right:1px solid var(--line-2)}.b-stats>div:last-child{border:0}.b-stats strong{font-size:21px;line-height:1.3;color:var(--brand-strong);font-weight:650}.b-stats small{font-size:11px;color:var(--ink-3)}
 .installed-card.b-plugin-row{display:flex;align-items:center;gap:10px;min-height:70px;padding:10px 12px;margin:0;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent}.b-plugin-row:last-child{border:0}.b-plugin-row .b-monogram{width:33px;height:33px;font-size:13px}.b-plugin-summary{min-height:44px}.b-plugin-row .b-row-text strong{font-size:13px}.b-row-text small.failed,.failed{color:var(--cinnabar)}
 .b-switch{display:grid;place-items:center;width:44px;min-width:44px;height:44px;flex:none}.b-switch>span{display:block;width:37px;height:23px;padding:3px;border-radius:13px;background:var(--line-2)}.b-switch>span.on{background:var(--brand-strong)}.b-switch i{display:block;width:17px;height:17px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0001;transform:translateX(0);transition:transform .15s ease}.b-switch>span.on i{transform:translateX(14px)}.b-switch:disabled{opacity:.55}.b-plugin-more{display:grid;place-items:center;width:44px;min-height:44px;flex:none;color:var(--ink-3);margin-left:-5px}.b-check-updates{display:flex;align-items:center;justify-content:center;gap:8px;min-height:44px;margin:12px 0 6px}
+.b-batch-bar{display:flex;align-items:center;justify-content:flex-end;gap:6px;min-height:44px;margin:-4px 0 8px}.b-batch-bar .b-text-button.danger{color:var(--cinnabar)}.b-batch-check{display:grid;place-items:center;width:19px;height:19px;flex:none;border:1px solid var(--line-2);border-radius:6px;color:transparent;background:var(--surface)}.b-batch-check.on{background:var(--brand-strong);border-color:var(--brand-strong);color:#fff}.b-plugin-row.batch{gap:9px}.b-plugin-row.selected{background:var(--tint-soft)}
 .b-management-dialog .market-panel{width:min(100%,620px);max-height:85vh;max-height:85dvh;padding:16px var(--pad) calc(18px + var(--safe-bottom));border-radius:22px 22px 0 0}.b-management-dialog .market-dialog-head h2{font-size:17px;line-height:1.45;font-weight:650;overflow-wrap:anywhere}.b-management-dialog .market-dialog-head{margin-bottom:12px}.b-management-dialog .market-dialog-head button{min-width:44px;min-height:44px}.b-detail-note{font-size:12px;line-height:1.7;color:var(--ink-3);margin:10px 0 16px}.b-source-list{margin-bottom:14px}.b-source-item{border-top:1px solid var(--line);padding:3px 0 8px}.b-source-priority{display:flex;align-items:center;gap:12px;min-height:65px;width:100%;text-align:left;padding:10px 0}.b-source-priority .b-row-text strong{white-space:normal;overflow-wrap:anywhere}.b-source-priority .b-row-text small{white-space:normal}.b-source-priority:disabled .b-row-text{opacity:.65}.b-radio{width:19px;height:19px;border-radius:50%;border:1px solid var(--line-2);flex:none;margin:0 12px}.b-radio.on{border:5px solid var(--brand-strong);background:var(--surface)}.b-source-actions{display:flex;align-items:center;gap:8px;min-height:44px;font-size:11px;color:var(--ink-3)}.b-source-actions .b-search-check{margin-left:auto}.b-source-actions>.b-text-button{margin-left:auto}
 .b-plugin-detail-head{display:flex;align-items:center;gap:12px;margin-bottom:12px}.b-plugin-detail-head strong{font-size:13px;display:block}.b-plugin-detail-head small{font-size:12px;color:var(--ink-3);display:block;margin-top:5px}.b-capabilities{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0}.b-capabilities span{font-size:11px;line-height:1.5;background:var(--surface-2);border:1px solid var(--line);border-radius:7px;padding:5px 8px}.b-menu-actions>button{display:flex;align-items:center;gap:12px;width:100%;min-height:52px;border-top:1px solid var(--line);font-size:13px;text-align:left;padding:10px 0}.b-menu-actions>button>span{flex:1}.b-menu-actions>button .i{color:var(--ink-3)}.b-menu-actions>button.danger{color:var(--cinnabar)}.b-management-dialog .btn{min-height:44px}.b-management-dialog .btn-primary{background:var(--brand-strong);color:#fff}.b-plugin-row:focus-within{background:var(--tint-soft)}
 @media(min-width:900px){.market-managing .pad{padding-left:24px;padding-right:24px}.b-platform-summary{min-height:78px;padding-left:18px}.b-platform-row{min-height:78px}.b-row-text strong{font-size:15px}.installed-card.b-plugin-row{min-height:73px}.b-plugin-row .b-row-text strong{font-size:14px}}
@@ -671,3 +730,4 @@ onUnmounted(() => { downloadController?.abort(); if (dialog.value) document.body
   .catalog-foot{flex-direction:row;justify-content:flex-end;margin-top:auto;padding-top:2px}
 }
 </style>
+
