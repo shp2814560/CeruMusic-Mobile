@@ -19,7 +19,7 @@ import {
 import { MIRRORS } from '@/core/update-mirror'
 
 const router = useRouter()
-const REPO_URL = 'https://github.com/baipiao5555/CeruMusic-Mobile'
+const REPO_URL = 'https://github.com/shp2814560/CeruMusic-Mobile'
 
 /** 下载加速：正在挑主用 / 备用线路 */
 const mirrorPicker = ref<'primary' | 'backup' | null>(null)
@@ -355,7 +355,7 @@ onMounted(() => {
           <span class="ico"><Icon name="link" :size="15" /></span>
           <div class="body">
             <div class="lab">开源地址</div>
-            <div class="sub">GitHub · baipiao5555/CeruMusic-Mobile</div>
+            <div class="sub">GitHub · shp2814560/CeruMusic-Mobile</div>
           </div>
           <Icon name="chevron" :size="14" />
         </a>

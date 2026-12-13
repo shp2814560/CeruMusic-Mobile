@@ -26,9 +26,9 @@ import { audioCacheSize, clearAudioCache } from '@/core/cache/audioCache'
 const router = useRouter()
 const route = useRoute()
 const appVersion = __APP_VERSION__
-const REPO_URL = 'https://github.com/baipiao5555/CeruMusic-Mobile'
+const REPO_URL = 'https://github.com/shp2814560/CeruMusic-Mobile'
 const UPSTREAM_URL = 'https://github.com/timeshiftsauce/CeruMusic'
-const LICENSE_URL = 'https://github.com/baipiao5555/CeruMusic-Mobile/blob/main/LICENSE'
+const LICENSE_URL = 'https://github.com/shp2814560/CeruMusic-Mobile/blob/main/LICENSE'
 
 const downloads = computed(() => downloadSummary())
 const cloudCount = computed(

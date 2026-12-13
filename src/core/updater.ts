@@ -19,7 +19,7 @@ import {
  * 应用内更新：读取本仓库的 GitHub Release，和当前版本比较，
  * 下载 APK 后交给系统安装器覆盖安装（同一签名）。
  */
-const REPO = 'baipiao5555/CeruMusic-Mobile'
+const REPO = 'shp2814560/CeruMusic-Mobile'
 const API_PATH = `/repos/${REPO}/releases/latest`
 const STORAGE_KEY = 'ceru.update.v1'
 const CHECK_INTERVAL = 12 * 60 * 60 * 1000

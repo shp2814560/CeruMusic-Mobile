@@ -31,7 +31,7 @@ export const DEFAULT_BACKUP = 'ghproxy'
  * 又不会像测 APK 那样白跑几 MB 流量。
  */
 export const PROBE_TARGET =
-  'https://raw.githubusercontent.com/baipiao5555/CeruMusic-Mobile/main/package.json'
+  'https://raw.githubusercontent.com/shp2814560/CeruMusic-Mobile/main/package.json'
 
 export function findMirror(id: string): Mirror {
   return MIRRORS.find((item) => item.id === id) ?? MIRRORS[0]
