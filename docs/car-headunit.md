@@ -1,6 +1,6 @@
 # 车机适配说明（媒体会话 / 方向盘按键 / 蓝牙歌词）
 
-本 fork 相对上游 `baipiao5555/CeruMusic-Mobile` 只多了这一组改动，全部集中在 9 个文件里。
+本 fork 相对上游 `baipiao5555/CeruMusic-Mobile` 只多了这一组改动，全部集中在 11 个文件里（含音频焦点分级与车机蓝牙歌词）。
 上游同步后如果冲突或者想重放，照本文最后一节操作即可。
 
 ## 一、改了什么
@@ -60,7 +60,7 @@ git commit -m "reapply car head-unit patch"
 git push origin main
 ```
 
-`patches/car-headunit.diff` 是针对上游 v2.8.8 生成的，包含 9 个文件（含 2 个新增文件）。
+`patches/car-headunit.diff` 是针对上游 v2.9.2（`6faae44`）生成的，包含 11 个文件（含 2 个新增文件）。
 上游如果改了 `MediaPlaybackService.java` 的结构，补丁可能打不上，此时按第一节的表格手工补：
 
 1. Manifest 的 `exported` + intent-filter + receiver；

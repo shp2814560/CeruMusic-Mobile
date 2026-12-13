@@ -2,7 +2,7 @@ diff --git a/.github/workflows/android-release.yml b/.github/workflows/android-r
 new file mode 100644
 --- /dev/null
 +++ b/.github/workflows/android-release.yml
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,113 @@
 +name: Build Android APK
 +
 +on:
@@ -12,6 +12,11 @@ new file mode 100644
 +      - main
 +    tags:
 +      - 'v*'
++    # 纯文档/补丁提交不需要重新出包；路径过滤只对分支推送生效，打 tag 仍会构建。
++    paths-ignore:
++      - 'docs/**'
++      - 'patches/**'
++      - '**/*.md'
 +  pull_request:
 +    paths:
 +      - 'src/**'
@@ -115,20 +120,10 @@ new file mode 100644
 diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
 --- a/android/app/src/main/AndroidManifest.xml
 +++ b/android/app/src/main/AndroidManifest.xml
-@@ -62,8 +62,21 @@
+@@ -71,6 +71,14 @@
+             </intent-filter>
+         </service>
  
-         <service
-             android:name=".MediaPlaybackService"
--            android:exported="false"
--            android:foregroundServiceType="mediaPlayback" />
-+            android:exported="true"
-+            android:foregroundServiceType="mediaPlayback">
-+            <!-- 车机/媒体浏览器靠这个 action 枚举并绑定 MediaBrowserService -->
-+            <intent-filter>
-+                <action android:name="android.media.browse.MediaBrowserService" />
-+            </intent-filter>
-+        </service>
-+
 +        <receiver
 +            android:name=".MediaButtonReceiver"
 +            android:exported="true">
@@ -136,18 +131,35 @@ diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/And
 +                <action android:name="android.intent.action.MEDIA_BUTTON" />
 +            </intent-filter>
 +        </receiver>
- 
++
          <service
              android:name=".SyncKeepAliveService"
+             android:exported="false"
 
 diff --git a/android/app/src/main/java/com/ceru/music/mobile/BackgroundAudioPlugin.java b/android/app/src/main/java/com/ceru/music/mobile/BackgroundAudioPlugin.java
 --- a/android/app/src/main/java/com/ceru/music/mobile/BackgroundAudioPlugin.java
 +++ b/android/app/src/main/java/com/ceru/music/mobile/BackgroundAudioPlugin.java
-@@ -107,6 +107,7 @@
+@@ -55,6 +55,13 @@
+         if (call.hasOption("islandCompat")) {
+             intent.putExtra("islandCompat", call.getBoolean("islandCompat", false));
+         }
++        if (call.hasOption("carLyrics")) {
++            intent.putExtra("carLyrics", call.getBoolean("carLyrics", false));
++        }
++        if (call.hasOption("focusMode")) {
++            Integer focusMode = call.getInt("focusMode", 2);
++            intent.putExtra("focusMode", focusMode == null ? 2 : focusMode);
++        }
+         context.startService(intent);
+         call.resolve();
+     }
+@@ -107,6 +114,9 @@
          intent.putExtra("artwork", call.getString("artwork", ""));
          intent.putExtra("pauseOnNoisy", call.getBoolean("pauseOnNoisy", true));
          intent.putExtra("mixWithOthers", call.getBoolean("mixWithOthers", true));
 +        intent.putExtra("carLyrics", call.getBoolean("carLyrics", false));
++        Integer focusMode = call.getInt("focusMode", 2);
++        intent.putExtra("focusMode", focusMode == null ? 2 : focusMode);
          intent.putExtra("playing", call.getBoolean("playing", false));
          intent.putExtra("id", call.getString("id", ""));
          intent.putExtra("position", doubleToLong(call, "position"));
@@ -220,42 +232,15 @@ new file mode 100644
 diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackService.java b/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackService.java
 --- a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackService.java
 +++ b/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackService.java
-@@ -4,7 +4,6 @@
- import android.app.NotificationChannel;
- import android.app.NotificationManager;
- import android.app.PendingIntent;
--import android.app.Service;
- import android.content.BroadcastReceiver;
- import android.content.Context;
- import android.content.Intent;
-@@ -17,14 +16,16 @@
- import android.media.AudioFocusRequest;
- import android.media.AudioManager;
- import android.media.MediaMetadata;
-+import android.media.browse.MediaBrowser;
- import android.media.session.MediaSession;
- import android.media.session.PlaybackState;
+@@ -25,7 +25,6 @@
  import android.os.Build;
-+import android.os.Bundle;
+ import android.os.Bundle;
  import android.os.Handler;
 -import android.os.IBinder;
  import android.os.Looper;
  import android.os.PowerManager;
  import android.os.SystemClock;
-+import android.service.media.MediaBrowserService;
- import android.util.Log;
- import android.util.LruCache;
- 
-@@ -54,7 +55,7 @@
- import java.util.concurrent.ExecutorService;
- import java.util.concurrent.Executors;
- 
--public class MediaPlaybackService extends Service {
-+public class MediaPlaybackService extends MediaBrowserService {
-     public static final String ACTION_START = "com.ceru.music.mobile.action.START";
-     public static final String ACTION_UPDATE = "com.ceru.music.mobile.action.UPDATE";
-     public static final String ACTION_PROGRESS = "com.ceru.music.mobile.action.PROGRESS";
-@@ -64,6 +65,9 @@
+@@ -68,6 +67,9 @@
      public static final String ACTION_TOGGLE = "com.ceru.music.mobile.action.TOGGLE";
      public static final String ACTION_PREVIOUS = "com.ceru.music.mobile.action.PREVIOUS";
      public static final String ACTION_NEXT = "com.ceru.music.mobile.action.NEXT";
@@ -265,10 +250,21 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
  
      private static final String CHANNEL_ID = "ceru_music_playback";
      private static final int NOTIFICATION_ID = 2301;
-@@ -161,6 +165,13 @@
-     private boolean islandCompat = false;
-     /** 上一次写进媒体标题的歌词行，用来避免每帧都重建通知。 */
-     private String islandLine = "";
+@@ -191,6 +193,24 @@
+     private boolean mixWithOthers = true;
+     private boolean focusHeld = false;
+     private long focusRequestedAt = 0;
++    /** 音频焦点中断策略（与设置页三档对应）：0=保持播放 1=暂停后恢复 2=降音量恢复。 */
++    private static final int FOCUS_MODE_KEEP = 0;
++    private static final int FOCUS_MODE_PAUSE_RESUME = 1;
++    private static final int FOCUS_MODE_DUCK_RESTORE = 2;
++    private int focusMode = FOCUS_MODE_DUCK_RESTORE;
++    /** 因焦点中断而暂停：只有它为真时 GAIN 才自动续播，避免覆盖用户主动暂停。 */
++    private boolean pausedByFocus = false;
++    /** 当前是否处于降音量状态（等 GAIN 恢复）。 */
++    private boolean ducked = false;
++    /** 焦点触发的 pause 正在回传 JS 的窗口，用来区分「用户暂停」。 */
++    private boolean expectingFocusPause = false;
 +    /**
 +     * 车机蓝牙歌词：把当前歌词行写进 AVRCP 会传输的 metadata 字段（歌手位），
 +     * 只认标准元数据的车机就能把它当第二行显示。默认关，因为会顶掉歌手名。
@@ -276,10 +272,97 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
 +    private boolean carLyrics = false;
 +    private String carLyricLine = "";
 +    private long carLyricPushedAt = 0;
-     /** 岛歌词那张实时更新通知；媒体卡片仍归 NOTIFICATION_ID 所有。 */
-     private IslandLyricNotifier islandNotifier;
-     private LyriconProvider lyriconProvider;
-@@ -236,6 +247,16 @@
+     private boolean foregroundStarted = false;
+     private long position = 0;
+     private long positionBaseRealtime = 0;
+@@ -209,25 +229,75 @@
+     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+     private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
+ 
+-    /** Mixing is the safe default. Early focus losses are ignored because some
+-     * OEMs/WebView sessions report a loss immediately after requesting focus. */
++    /**
++     * 按焦点类型分级的音频焦点回调：
++     *   -1 LOSS           独占型抢占（其它媒体 App / 视频）→ 让路暂停，不自动抢回；
++     *   -2 LOSS_TRANSIENT 来电等临时中断 → 暂停，GAIN 后自动续播；
++     *   -3 CAN_DUCK       通知 / 导航 / 语音提示 → 只把音量压到 20%，继续播放。
++     */
+     private final AudioManager.OnAudioFocusChangeListener audioFocusListener = change -> {
+         if (mixWithOthers) return;
+         long elapsed = SystemClock.elapsedRealtime() - focusRequestedAt;
+-        if (elapsed < 2500) {
++        // 仅对「永久丢失」保留申请后的短暂宽限：部分 OEM / WebView 会立刻回调一次假 LOSS。
++        // 瞬态与 duck 必须即时响应，否则来电前两句、导航第一句会被漏掉。
++        if (change == AudioManager.AUDIOFOCUS_LOSS && elapsed < 1500) {
+             recordDiagnostic("audioFocus", "ignore early loss " + change);
+             return;
+         }
+-        if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+-            recordDiagnostic("audioFocus", "duck " + change);
+-            return;
+-        }
+-        if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+-            focusHeld = false;
+-            recordDiagnostic("audioFocus", "lost " + change + ", pause");
+-            if (playing) emit("pause");
++        switch (change) {
++            case AudioManager.AUDIOFOCUS_GAIN:
++                focusHeld = true;
++                recordDiagnostic("audioFocus", "gain mode=" + focusMode);
++                if (ducked) {
++                    ducked = false;
++                    emit("unduck");
++                }
++                if (pausedByFocus) {
++                    pausedByFocus = false;
++                    recordDiagnostic("audioFocus", "resume after interruption");
++                    emit("play");
++                }
++                break;
++            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
++                if (focusMode == FOCUS_MODE_DUCK_RESTORE && playing && !ducked) {
++                    ducked = true;
++                    recordDiagnostic("audioFocus", "duck 0.2");
++                    emit("duck:0.2");
++                } else {
++                    recordDiagnostic("audioFocus", "duck ignored mode=" + focusMode);
++                }
++                break;
++            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
++                if (focusMode == FOCUS_MODE_KEEP) break;
++                if (playing) {
++                    pausedByFocus = true;
++                    recordDiagnostic("audioFocus", "transient loss, pause then resume");
++                    emitFocusPause();
++                }
++                break;
++            case AudioManager.AUDIOFOCUS_LOSS:
++                focusHeld = false;
++                if (playing) {
++                    pausedByFocus = false;
++                    recordDiagnostic("audioFocus", "permanent loss, pause and yield");
++                    emitFocusPause();
++                }
++                break;
++            default:
++                break;
+         }
+     };
++
++    /** 焦点触发的暂停：先恢复音量再发 pause，并给 JS 回传留一个识别窗口。 */
++    private void emitFocusPause() {
++        expectingFocusPause = true;
++        if (ducked) {
++            ducked = false;
++            emit("unduck");
++        }
++        emit("pause");
++        mainHandler.postDelayed(() -> expectingFocusPause = false, 2000);
++    }
+ 
+     /** Wired/Bluetooth audio disconnected: pause when the user enabled it. */
+     private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
+@@ -272,6 +342,16 @@
          public void run() {
              if (!playing || !lyricsEnabled || lyricLines.isEmpty()) return;
              pushLyriconState(false);
@@ -296,7 +379,7 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
              if (islandCompat) {
                  String line = lyricAt(currentPosition());
                  if (!line.equals(islandLine)) {
-@@ -304,8 +325,43 @@
+@@ -346,9 +426,29 @@
                  emit("stop");
              }
          });
@@ -306,7 +389,7 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
 +                .setUsage(AudioAttributes.USAGE_MEDIA)
 +                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
 +                .build());
-+        setSessionToken(mediaSession.getSessionToken());
+         setSessionToken(mediaSession.getSessionToken());
 +        // 会话被车机切到别的音源后，按键仍能通过这个 PendingIntent 找回来。
 +        mediaSession.setMediaButtonReceiver(mediaButtonIntent());
          mediaSession.setActive(true);
@@ -323,24 +406,10 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
 +                intent,
 +                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
 +        );
-+    }
-+
-+    /**
-+     * 车机媒体浏览器绑定入口。返回 root 表示允许被枚举；
-+     * 具体歌单/队列暂不作为媒体源暴露，空树即可让车机把本应用列进“音乐”。
-+     */
-+    @Override
-+    public BrowserRoot onGetRoot(String clientPackageName, int clientUid, Bundle rootHints) {
-+        return new BrowserRoot("ceru_root", null);
-+    }
-+
-+    @Override
-+    public void onLoadChildren(String parentId, Result<List<MediaBrowser.MediaItem>> result) {
-+        result.sendResult(Collections.emptyList());
      }
  
-     @Override
-@@ -350,6 +406,15 @@
+     /** vivo MusicWidgetMix / 系统媒体浏览器从这里取会话 token 和列表。 */
+@@ -418,6 +518,24 @@
                          refreshIsland();
                      }
                  }
@@ -353,23 +422,48 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
 +                        updateMetadata();
 +                    }
 +                }
++                if (intent.hasExtra("focusMode")) {
++                    int nextFocusMode = intent.getIntExtra("focusMode", focusMode);
++                    if (nextFocusMode != focusMode) {
++                        focusMode = nextFocusMode;
++                        recordDiagnostic("audioFocus", "mode=" + focusMode);
++                        abandonAudioFocus();
++                        updateAudioFocus();
++                    }
++                }
              }
              updatePlaybackState();
              return START_STICKY;
-@@ -395,6 +460,12 @@
-                 islandLine = "";
+@@ -466,7 +584,27 @@
                  recordDiagnostic("island", "compat " + (islandCompat ? "on" : "off"));
                  refreshIsland();
-+            }
+             }
+-            playing = intent.getBooleanExtra("playing", playing);
 +            boolean nextCarLyrics = intent.getBooleanExtra("carLyrics", carLyrics);
 +            if (nextCarLyrics != carLyrics) {
 +                carLyrics = nextCarLyrics;
 +                carLyricLine = "";
 +                recordDiagnostic("carLyrics", carLyrics ? "on" : "off");
-             }
-             playing = intent.getBooleanExtra("playing", playing);
++            }
++            int nextFocusMode = intent.getIntExtra("focusMode", focusMode);
++            if (nextFocusMode != focusMode) {
++                focusMode = nextFocusMode;
++                recordDiagnostic("audioFocus", "mode=" + focusMode);
++                // 模式决定 willPauseWhenDucked，必须放弃后按新参数重新申请。
++                abandonAudioFocus();
++            }
++            boolean nextPlaying = intent.getBooleanExtra("playing", playing);
++            if (!nextPlaying && !expectingFocusPause && (pausedByFocus || ducked)) {
++                // 用户主动暂停：清掉中断标记，避免下一次 GAIN 把歌放起来。
++                recordDiagnostic("audioFocus", "user pause clears interruption flags");
++                pausedByFocus = false;
++                ducked = false;
++            }
++            playing = nextPlaying;
              long next = intent.getLongExtra("position", currentPosition());
-@@ -418,6 +489,10 @@
+             long nativePos = currentPosition();
+             boolean songChanged = takeSongKey(intent);
+@@ -493,6 +631,10 @@
  
          if (ACTION_TOGGLE.equals(action)) {
              emit(playing ? "pause" : "play");
@@ -380,7 +474,7 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
          } else if (ACTION_PREVIOUS.equals(action)) {
              emit("previous");
          } else if (ACTION_NEXT.equals(action)) {
-@@ -425,6 +500,7 @@
+@@ -500,6 +642,7 @@
          }
  
          if (ACTION_START.equals(action) || ACTION_UPDATE.equals(action) || ACTION_TOGGLE.equals(action)
@@ -388,7 +482,7 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
                  || ACTION_PREVIOUS.equals(action) || ACTION_NEXT.equals(action)) {
              if (ACTION_START.equals(action) || ACTION_UPDATE.equals(action)) updateAudioFocus();
              startAsForeground();
-@@ -556,7 +632,7 @@
+@@ -662,7 +805,7 @@
                  .setContentIntent(contentIntent())
                  .setVisibility(Notification.VISIBILITY_PUBLIC)
                  .setOnlyAlertOnce(true)
@@ -397,15 +491,16 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
                  .setShowWhen(false)
                  .addAction(
                          new Notification.Action.Builder(
-@@ -959,15 +1035,22 @@
+@@ -1105,6 +1248,8 @@
      private void updateSession() {
          updateMetadata();
          updatePlaybackState();
 +        // 播放中持续保持音频焦点：车机的音源归属和按键路由都看这个。
 +        updateAudioFocus();
+         refreshVivoIsland();
      }
  
-     private void updateMetadata() {
+@@ -1112,9 +1257,14 @@
          if (mediaSession == null) return;
          String displayTitle = title;
          String displayAlbum = album;
@@ -421,7 +516,66 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
                  .putString(MediaMetadata.METADATA_KEY_ALBUM, displayAlbum)
                  .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, mediaId)
                  .putLong(MediaMetadata.METADATA_KEY_DURATION, duration);
-@@ -1203,9 +1286,4 @@
+@@ -1265,30 +1415,34 @@
+         }
+     }
+ 
+-    /** Request exclusive focus only when the user turns the mix switch off.
+-     * A denied request never pauses playback; playback continues without focus. */
++    /**
++     * 仅在「不混音」时申请焦点：混音 = 主动放弃焦点体系（等价于 md3Music 的忽略模式）。
++     * duck 模式下必须 setWillPauseWhenDucked(false)，系统才会派发 -3 让应用自己压音量。
++     */
+     private void updateAudioFocus() {
+         if (playing && !mixWithOthers) {
+             if (focusHeld || audioManager == null) return;
+             focusRequestedAt = SystemClock.elapsedRealtime();
+             int result;
+             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+-                if (audioFocusRequest == null) {
+-                    AudioAttributes attributes = new AudioAttributes.Builder()
+-                            .setUsage(AudioAttributes.USAGE_MEDIA)
+-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+-                            .build();
+-                    audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+-                            .setAudioAttributes(attributes)
+-                            .setOnAudioFocusChangeListener(audioFocusListener)
+-                            .build();
+-                }
+-                result = audioManager.requestAudioFocus(audioFocusRequest);
++                AudioAttributes attributes = new AudioAttributes.Builder()
++                        .setUsage(AudioAttributes.USAGE_MEDIA)
++                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
++                        .build();
++                AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
++                        .setAudioAttributes(attributes)
++                        .setOnAudioFocusChangeListener(audioFocusListener)
++                        // true：duck 请求被系统升级成 -2（暂停语义）；false：自己处理 -3。
++                        .setWillPauseWhenDucked(focusMode != FOCUS_MODE_DUCK_RESTORE)
++                        .build();
++                audioFocusRequest = request;
++                result = audioManager.requestAudioFocus(request);
+             } else {
+                 result = audioManager.requestAudioFocus(audioFocusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+             }
+             focusHeld = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+-            recordDiagnostic("audioFocus", "exclusive request " + result + (focusHeld ? "" : ", continue without focus"));
++            recordDiagnostic("audioFocus", "request mode=" + focusMode + " result=" + result
++                    + (focusHeld ? "" : ", continue without focus"));
+         } else {
+             abandonAudioFocus();
+         }
+@@ -1307,6 +1461,9 @@
+ 
+     private void stopPlayback() {
+         playing = false;
++        pausedByFocus = false;
++        ducked = false;
++        expectingFocusPause = false;
+         if (vivoIslandNotifier != null) vivoIslandNotifier.hide();
+         lastProgressReportAt = 0;
+         lastProgressReportPosition = -1;
+@@ -1355,10 +1512,5 @@
          }
          super.onDestroy();
      }
@@ -431,6 +585,7 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
 -        return null;
 -    }
  }
+ 
 
 diff --git a/scripts/test-audio-focus-contract.mjs b/scripts/test-audio-focus-contract.mjs
 --- a/scripts/test-audio-focus-contract.mjs
@@ -451,58 +606,150 @@ diff --git a/scripts/test-audio-focus-contract.mjs b/scripts/test-audio-focus-co
 -console.log('PASS mix defaults on; exclusive focus is optional; denied/early focus loss never pauses; stable real loss pauses only after grace period')
 +console.log('PASS mix defaults off (car head units need focus); exclusive focus is optional; denied/early focus loss never pauses; stable real loss pauses only after grace period')
 
+diff --git a/src/App.vue b/src/App.vue
+--- a/src/App.vue
++++ b/src/App.vue
+@@ -24,7 +24,7 @@
+ import { initDownloads } from '@/core/downloads'
+ import { registerDownloadHostHooks } from '@/core/downloadHost'
+ import { canAutoPromptUpdate, checkForUpdate, markAutoUpdatePromptShown, updateState } from '@/core/updater'
+-import { initPlayer, registerPlayerHostHooks, restorePlayer, currentTrack, resume, pause, next, previous, seek, refreshBackgroundLyrics, applyPlaybackRate, savePlaybackState, recoverStalledPlayback } from '@/core/playback/player'
++import { initPlayer, registerPlayerHostHooks, restorePlayer, currentTrack, resume, pause, next, previous, seek, refreshBackgroundLyrics, applyPlaybackRate, savePlaybackState, recoverStalledPlayback, applyDuckFactor, clearDuckFactor } from '@/core/playback/player'
+ import { onMediaAction, stopBackgroundAudio } from '@/core/native/backgroundAudio'
+ import { runBackGuard } from '@/core/native/backGuard'
+ import { resolveBackAction } from '@/core/navigation/backNav'
+@@ -388,6 +388,8 @@
+     else if (action === 'previous') void previous()
+     else if (action === 'stalled') recoverStalledPlayback()
+     else if (action.startsWith('seek:')) seek(Number(action.slice(5)) / 1000)
++    else if (action.startsWith('duck:')) applyDuckFactor(Number(action.slice(5)) || 0.2)
++    else if (action === 'unduck') clearDuckFactor()
+     else if (action === 'stop') {
+       pause()
+       stopBackgroundAudio()
+
 diff --git a/src/core/native/backgroundAudio.ts b/src/core/native/backgroundAudio.ts
 --- a/src/core/native/backgroundAudio.ts
 +++ b/src/core/native/backgroundAudio.ts
-@@ -15,6 +15,8 @@
+@@ -15,6 +15,10 @@
    mixWithOthers: boolean
    /** 把当前歌词行写进媒体标题，给不读 Lyricon 的系统岛用。 */
    islandCompat: boolean
 +  /** 把当前歌词行写进 AVRCP 元数据（歌手位），给只认标准元数据的车机用。 */
 +  carLyrics: boolean
++  /** 音频焦点中断策略：0=保持播放 1=暂停后恢复 2=降音量恢复。 */
++  focusMode: number
    position: number
    duration: number
  }
-@@ -27,6 +29,7 @@
+@@ -27,6 +31,8 @@
      position: number
      duration: number
      islandCompat?: boolean
 +    carLyrics?: boolean
++    focusMode?: number
    }): Promise<void>
    seek(options: { id: string; position: number; duration: number }): Promise<void>
    diagnostics(): Promise<{ entries: string[] }>
-@@ -66,6 +69,7 @@
+@@ -43,6 +49,13 @@
+ 
+ /** 最近一次同步给原生的曲目标识，进度/seek 都带着它，原生据此判断换歌。 */
+ let activeSongKey = ''
++
++/** 设置项 → 原生 FOCUS_MODE_* 常量。 */
++const FOCUS_MODE_INDEX = { keepPlaying: 0, pauseResume: 1, duckRestore: 2 } as const
++
++function focusModeIndex(): number {
++  return FOCUS_MODE_INDEX[settingsState.audioFocusMode] ?? 2
++}
+ 
+ function trackKey(track: Track | undefined): string {
+   if (!track) return ''
+@@ -66,6 +79,8 @@
      pauseOnNoisy: settingsState.playOnHeadset,
      mixWithOthers: settingsState.allowAudioMix,
      islandCompat: settingsState.islandCompat,
 +    carLyrics: settingsState.carBluetoothLyrics,
++    focusMode: focusModeIndex(),
      position: Math.max(0, Math.round(positionMs)),
      duration: Math.max(0, Math.round(durationMs))
    }
-@@ -102,7 +106,8 @@
+@@ -102,7 +117,9 @@
      id: activeSongKey,
      position: Math.max(0, Math.round(positionMs)),
      duration: Math.max(0, Math.round(durationMs)),
 -    islandCompat: settingsState.islandCompat
 +    islandCompat: settingsState.islandCompat,
-+    carLyrics: settingsState.carBluetoothLyrics
++    carLyrics: settingsState.carBluetoothLyrics,
++    focusMode: focusModeIndex()
    }).catch(() => undefined)
  }
  
 
+diff --git a/src/core/playback/player.ts b/src/core/playback/player.ts
+--- a/src/core/playback/player.ts
++++ b/src/core/playback/player.ts
+@@ -63,6 +63,12 @@
+   error: ''
+ })
+ 
++/**
++ * 音频焦点降音量系数（1=正常）。只乘在实际播放音量上，不改用户设置、不落盘；
++ * 导航播报 / 通知音等 -3 级中断期间由原生下发 duck，结束后 unduck。
++ */
++let duckFactor = 1
++
+ let audio: HTMLAudioElement | null = null
+ let resolveToken = 0
+ let playbackController: AbortController | null = null
+@@ -280,7 +286,7 @@
+     playerState.playing = false
+     playerState.error = ''
+     intentionalPause = true
+-    audio!.volume = playerState.volume
++    audio!.volume = Math.max(0, Math.min(1, playerState.volume * duckFactor))
+     // The previous audio source does not survive a restart; make sure an old
+     // play() cannot leave the UI spinning on an empty element.
+     audio!.pause()
+@@ -988,8 +994,20 @@
+ function setVolume(value: number): void {
+   const volume = Math.max(0, Math.min(1, Number(value) || 0))
+   playerState.volume = volume
+-  if (audio) audio.volume = volume
++  if (audio) audio.volume = Math.max(0, Math.min(1, volume * duckFactor))
+   persist()
++}
++
++/** 焦点降音量入口（原生 duck 动作）。 */
++export function applyDuckFactor(factor: number): void {
++  duckFactor = Math.max(0, Math.min(1, Number(factor) || 0))
++  if (audio) audio.volume = Math.max(0, Math.min(1, playerState.volume * duckFactor))
++}
++
++/** 中断结束，恢复原音量。 */
++export function clearDuckFactor(): void {
++  duckFactor = 1
++  if (audio) audio.volume = playerState.volume
+ }
+ 
+ export function setMode(mode: PlayMode): void {
+
 diff --git a/src/core/settings.ts b/src/core/settings.ts
 --- a/src/core/settings.ts
 +++ b/src/core/settings.ts
-@@ -29,7 +29,7 @@
+@@ -29,8 +29,10 @@
    keepScreenOn: boolean
    /** Pause when wired headphones or Bluetooth audio disconnect. */
    playOnHeadset: boolean
 -  /** Keep playing while other apps use audio; default on. */
 +  /** Keep playing while other apps use audio; default off so car head units see us as the active media source. */
    allowAudioMix: boolean
++  /** 系统音频焦点中断策略：保持播放 / 暂停后恢复 / 降低音量恢复。 */
++  audioFocusMode: 'keepPlaying' | 'pauseResume' | 'duckRestore'
    /** Try another enabled provider when the current one cannot play a track. */
    autoSourceFallback: boolean
-@@ -51,6 +51,8 @@
+   /** Swipe left/right on the player page to change tracks. */
+@@ -51,6 +53,8 @@
    playbackCache: boolean
    /** Put the current lyric line into the media title for ROM islands that ignore Lyricon. */
    islandCompat: boolean
@@ -511,16 +758,17 @@ diff --git a/src/core/settings.ts b/src/core/settings.ts
    /** Empty means follow the playback quality. */
    downloadQuality: string
    /** How many downloads run at the same time (1-3). */
-@@ -75,7 +77,7 @@
+@@ -75,7 +79,8 @@
    cloudLyrics: true,
    keepScreenOn: true,
    playOnHeadset: true,
 -  allowAudioMix: true,
 +  allowAudioMix: false,
++  audioFocusMode: 'duckRestore',
    autoSourceFallback: true,
    swipePlayer: true,
    swipeTabs: true,
-@@ -86,9 +88,10 @@
+@@ -86,9 +91,10 @@
    pluginAutoUpdate: true,
    playbackCache: true,
    islandCompat: false,
@@ -532,7 +780,7 @@ diff --git a/src/core/settings.ts b/src/core/settings.ts
  })
  
  export function restoreSettings(): void {
-@@ -96,16 +99,26 @@
+@@ -96,16 +102,26 @@
      const raw = localStorage.getItem(KEY)
      if (raw) {
        const saved = JSON.parse(raw)
@@ -573,15 +821,88 @@ diff --git a/src/core/settings.ts b/src/core/settings.ts
 diff --git a/src/views/Settings.vue b/src/views/Settings.vue
 --- a/src/views/Settings.vue
 +++ b/src/views/Settings.vue
-@@ -120,6 +120,7 @@
+@@ -120,8 +120,10 @@
    'playback:cache': '播放缓存 缓存 流量 离线 重听',
    'playback:cacheClear': '清理播放缓存 缓存 清理 删除 占用',
    'playback:island': '岛歌词 歌词 岛 灵动 锁屏 车载 媒体标题 兼容',
 +  'playback:carLyrics': '车机蓝牙歌词 蓝牙歌词 车载歌词 车机 歌词 蓝牙 元数据',
    'playback:headset': '耳机拔出时暂停 耳机 暂停',
    'playback:mix': '与其他应用同时播放 同时播放 混音 音频焦点 其他应用',
++  'playback:focusMode': '被其他应用打断时 音频焦点 中断 来电 导航 通知 降音量 暂停后恢复',
    'playback:fallback': '播放失败自动切换音源 音源 失败 切换',
-@@ -528,7 +529,7 @@
+   'playback:swipePlayer': '播放页左右滑动切歌 手势 滑动 切歌',
+   'playback:swipeTabs': '主页面左右滑动切换 手势 滑动 页面',
+@@ -271,6 +273,14 @@
+ const modeLabel = computed(
+   () => playModes.find((mode) => mode.value === playerState.mode)?.label ?? '列表循环'
+ )
++const focusModeLabel = computed(
++  () =>
++    ({
++      duckRestore: '降音量恢复',
++      pauseResume: '暂停后恢复',
++      keepPlaying: '保持播放'
++    })[settingsState.audioFocusMode] ?? '降音量恢复'
++)
+ const speedLabel = computed(
+   () =>
+     `${Number.isInteger(settingsState.playbackRate) ? settingsState.playbackRate.toFixed(1) : settingsState.playbackRate}×`
+@@ -304,6 +314,7 @@
+   | 'theme'
+   | 'quality'
+   | 'mode'
++  | 'focusMode'
+   | 'speed'
+   | 'lyricScale'
+   | 'fontFamily'
+@@ -369,6 +380,30 @@
+         sub: '播放页底部左侧按钮可快速切换',
+         options: playModes.map((mode) => ({ value: mode.value, label: mode.label })),
+         value: playerState.mode,
++        layout: 'list'
++      }
++    case 'focusMode':
++      return {
++        title: '被其他应用打断时',
++        sub: '按系统焦点类型分级：提示音只压音量，来电/媒体抢占暂停',
++        options: [
++          {
++            value: 'duckRestore',
++            label: '降音量恢复（推荐）',
++            desc: '通知、导航、语音提示只把音量压到 20%；来电和其它播放器抢占则暂停，结束后自动续播'
++          },
++          {
++            value: 'pauseResume',
++            label: '暂停后恢复',
++            desc: '任何中断都暂停播放，中断结束后自动恢复'
++          },
++          {
++            value: 'keepPlaying',
++            label: '保持播放',
++            desc: '中断时保持播放和音量，可能与导航/提示音重叠'
++          }
++        ],
++        value: settingsState.audioFocusMode,
+         layout: 'list'
+       }
+     case 'speed':
+@@ -458,6 +493,15 @@
+         setMode(value)
+       }
+       break
++    case 'focusMode':
++      if (
++        value === 'keepPlaying' ||
++        value === 'pauseResume' ||
++        value === 'duckRestore'
++      ) {
++        updateSettings({ audioFocusMode: value })
++      }
++      break
+     case 'speed': {
+       const rate = Number(value)
+       if (Number.isFinite(rate)) updateSettings({ playbackRate: rate })
+@@ -528,7 +572,7 @@
      cloudLyrics: true,
      keepScreenOn: true,
      playOnHeadset: true,
@@ -590,13 +911,10 @@ diff --git a/src/views/Settings.vue b/src/views/Settings.vue
      autoSourceFallback: true
    })
  }
-@@ -789,6 +790,22 @@
-               :aria-checked="settingsState.islandCompat"
-               aria-label="岛歌词兼容"
-               @click="toggleIslandCompat"
-+            />
-+          </div>
-+
+@@ -792,6 +836,22 @@
+             />
+           </div>
+ 
 +          <div v-if="show('playback:carLyrics')" class="settingrow">
 +            <span class="ico"><Icon name="lyrics" :size="15" /></span>
 +            <div class="body">
@@ -610,6 +928,34 @@ diff --git a/src/views/Settings.vue b/src/views/Settings.vue
 +              :aria-checked="settingsState.carBluetoothLyrics"
 +              aria-label="车机蓝牙歌词"
 +              @click="updateSettings({ carBluetoothLyrics: !settingsState.carBluetoothLyrics })"
++            />
++          </div>
++
+           <div v-if="show('playback:headset')" class="settingrow">
+             <span class="ico"><Icon name="volume" :size="15" /></span>
+             <div class="body">
+@@ -822,6 +882,24 @@
+               aria-label="与其他应用同时播放"
+               @click="updateSettings({ allowAudioMix: !settingsState.allowAudioMix })"
              />
++          </div>
++
++          <div
++            v-if="show('playback:focusMode') && !settingsState.allowAudioMix"
++            class="settingrow pickrow"
++            role="button"
++            tabindex="0"
++            @click="openPicker('focusMode')"
++            @keydown.enter.prevent="openPicker('focusMode')"
++            @keydown.space.prevent="openPicker('focusMode')"
++          >
++            <span class="ico"><Icon name="volume" :size="15" /></span>
++            <div class="body">
++              <div class="lab">被其他应用打断时</div>
++              <div class="sub">通知/导航只压音量，来电/媒体抢占暂停并自动续播</div>
++            </div>
++            <span class="val">{{ focusModeLabel }}</span>
++            <Icon name="chevron-down" :size="13" />
            </div>
  
+           <div v-if="show('playback:fallback')" class="settingrow">
