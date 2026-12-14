@@ -689,7 +689,7 @@ diff --git a/src/core/native/backgroundAudio.ts b/src/core/native/backgroundAudi
 diff --git a/src/core/playback/player.ts b/src/core/playback/player.ts
 --- a/src/core/playback/player.ts
 +++ b/src/core/playback/player.ts
-@@ -63,6 +63,12 @@
+@@ -64,6 +64,12 @@
    error: ''
  })
  
@@ -702,7 +702,7 @@ diff --git a/src/core/playback/player.ts b/src/core/playback/player.ts
  let audio: HTMLAudioElement | null = null
  let resolveToken = 0
  let playbackController: AbortController | null = null
-@@ -280,7 +286,7 @@
+@@ -287,7 +293,7 @@
      playerState.playing = false
      playerState.error = ''
      intentionalPause = true
@@ -711,7 +711,7 @@ diff --git a/src/core/playback/player.ts b/src/core/playback/player.ts
      // The previous audio source does not survive a restart; make sure an old
      // play() cannot leave the UI spinning on an empty element.
      audio!.pause()
-@@ -988,8 +994,20 @@
+@@ -1022,8 +1028,20 @@
  function setVolume(value: number): void {
    const volume = Math.max(0, Math.min(1, Number(value) || 0))
    playerState.volume = volume
@@ -821,6 +821,18 @@ diff --git a/src/core/settings.ts b/src/core/settings.ts
 diff --git a/src/views/Settings.vue b/src/views/Settings.vue
 --- a/src/views/Settings.vue
 +++ b/src/views/Settings.vue
+@@ -26,9 +26,9 @@
+ const router = useRouter()
+ const route = useRoute()
+ const appVersion = __APP_VERSION__
+-const REPO_URL = 'https://github.com/baipiao5555/CeruMusic-Mobile'
++const REPO_URL = 'https://github.com/shp2814560/CeruMusic-Mobile'
+ const UPSTREAM_URL = 'https://github.com/timeshiftsauce/CeruMusic'
+-const LICENSE_URL = 'https://github.com/baipiao5555/CeruMusic-Mobile/blob/main/LICENSE'
++const LICENSE_URL = 'https://github.com/shp2814560/CeruMusic-Mobile/blob/main/LICENSE'
+ 
+ const downloads = computed(() => downloadSummary())
+ const cloudCount = computed(
 @@ -120,8 +120,10 @@
    'playback:cache': '播放缓存 缓存 流量 离线 重听',
    'playback:cacheClear': '清理播放缓存 缓存 清理 删除 占用',

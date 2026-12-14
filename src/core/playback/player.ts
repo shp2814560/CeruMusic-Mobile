@@ -20,6 +20,7 @@ import {
 import { toTrack, type Track } from '../track'
 import { matchCloudLyrics } from '../lyrics/cloud'
 import { normalizeTimedWords, type TimedLyricWord } from '../lyrics/timeline'
+import { clearLyricOverride, getLyricOverride, lyricOverrideKey, setLyricOverride } from '../lyrics/overrides'
 import { playableSource, providerForTrack, trackQualityCandidates } from './source'
 import { localUrlFor } from '../downloads'
 import { cachedAudioUrl } from '../cache/audioCache'
@@ -97,6 +98,12 @@ let progressWatchdog: ReturnType<typeof setInterval> | null = null
 let lastWatchdogPosition = 0
 let lastWatchdogAdvanceAt = 0
 let failureRecoveryRunning = false
+let lyricGeneration = 0
+
+function lyricRequestIsCurrent(track: Track, generation: number): boolean {
+  const current = currentTrack()
+  return generation === lyricGeneration && Boolean(current) && lyricOverrideKey(current!) === lyricOverrideKey(track)
+}
 
 function clearLoadTimer(): void {
   if (loadTimer) {
@@ -673,6 +680,29 @@ async function findFallbackTrack(track: Track, attempted: Set<string>, searched:
   return null
 }
 
+/**
+ * Cold start restores the queue before initPlugins() has registered providers.
+ * Wait for the first matching provider instead of failing the first press with
+ * "音源插件未启用" and making the user tap the same song again.
+ */
+async function waitForPlaybackProvider(track: Track, token: number): Promise<void> {
+  if (providerForTrack(track)) return
+  const started = Date.now()
+  while (token === resolveToken && Date.now() - started < 12_000) {
+    if (providerForTrack(track)) return
+    // All plugins finished loading and none matches: fail promptly.
+    if (pluginState.initialized && !pluginState.loading && Date.now() - started > 700) return
+    await new Promise(resolve => setTimeout(resolve, 80))
+  }
+}
+
+function sourceNeedsProvider(track: Track): boolean {
+  if (localUrlFor(track)) return false
+  if (track.pluginId === 'local') return false
+  if (isWebDavTrack(track)) return false
+  return true
+}
+
 async function startPlayback(
   track: Track,
   seekTo = 0,
@@ -716,6 +746,10 @@ async function startPlayback(
   )
   void loadLyrics(track)
   try {
+    if (sourceNeedsProvider(track)) {
+      await waitForPlaybackProvider(track, token)
+      if (token !== resolveToken) return
+    }
     const qualities = localUrlFor(track) || track.pluginId === 'local' || isWebDavTrack(track) ? [undefined] : remainingQualities || trackQualityCandidates(track, playerState.quality)
     for (let index = 0; index < qualities.length; index++) {
       const quality = qualities[index]
@@ -1310,13 +1344,28 @@ async function loadLyrics(track: Track): Promise<void> {
   playerState.lyrics = []
   playerState.lyricSource = ''
   syncBackgroundLyrics(track, [])
+  const generation = ++lyricGeneration
   try {
+    const override = getLyricOverride(track)
+    if (override?.lines.length) {
+      playerState.lyrics = override.lines
+      playerState.lyricSource = override.source
+      logEvent(
+        'info',
+        'LYRIC',
+        `使用手动选择的歌词：${override.lines.length} 行`,
+        `source=${override.source}；${override.title || track.title} / ${override.artist || track.artist}`
+      )
+      syncBackgroundLyrics(track, playerState.lyrics)
+      updateActiveLyric()
+      return
+    }
     if (provider) {
       try {
         const started = Date.now()
         const document = await invokeProvider(provider, 'tracks.lyrics', [track.ref])
         const cost = Date.now() - started
-        if (currentTrack()?.id !== track.id) return
+        if (!lyricRequestIsCurrent(track, generation)) return
         const lines = normalizePluginLyrics(document)
         if (lines.length) {
           playerState.lyrics = lines
@@ -1333,7 +1382,7 @@ async function loadLyrics(track: Track): Promise<void> {
           return
         }
         const recovered = await lyricsBySearch(provider, track)
-        if (currentTrack()?.id !== track.id) return
+        if (!lyricRequestIsCurrent(track, generation)) return
         if (recovered.length) {
           playerState.lyrics = recovered
           playerState.lyricSource = 'plugin'
@@ -1354,6 +1403,7 @@ async function loadLyrics(track: Track): Promise<void> {
           `provider=${provider.providerId}；ref.id=${String((track.ref as any)?.id ?? '')}`
         )
       } catch (error) {
+        if (!lyricRequestIsCurrent(track, generation)) return
         logEvent(
           'warn',
           'LYRIC',
@@ -1361,7 +1411,7 @@ async function loadLyrics(track: Track): Promise<void> {
           `${error instanceof Error ? error.message : String(error)}；provider=${provider.providerId}`
         )
         const recovered = await lyricsBySearch(provider, track)
-        if (currentTrack()?.id !== track.id) return
+        if (!lyricRequestIsCurrent(track, generation)) return
         if (recovered.length) {
           playerState.lyrics = recovered
           playerState.lyricSource = 'plugin'
@@ -1380,9 +1430,10 @@ async function loadLyrics(track: Track): Promise<void> {
       )
     }
 
+    if (!lyricRequestIsCurrent(track, generation)) return
     if (settingsState.cloudLyrics) {
       const cloud = await matchCloudLyrics(track)
-      if (currentTrack()?.id !== track.id) return
+      if (!lyricRequestIsCurrent(track, generation)) return
       if (cloud?.lines.length) {
         playerState.lyrics = cloud.lines
         playerState.lyricSource = cloud.source
@@ -1407,20 +1458,21 @@ async function loadLyrics(track: Track): Promise<void> {
       logEvent('warn', 'LYRIC', '云端歌词已关闭，且插件没有给出歌词', `${track.title} / ${track.artist}`)
     }
   } finally {
-    if (currentTrack()?.id === track.id) playerState.lyricsLoading = false
+    if (lyricRequestIsCurrent(track, generation)) playerState.lyricsLoading = false
   }
 }
 
 /** Manually search LrcLib / QQ Music for the current track's lyrics. */
 export async function matchLyricsOnline(target: Track | undefined = currentTrack()): Promise<void> {
   if (!target) return
+  const generation = ++lyricGeneration
   playerState.lyricsLoading = true
   playerState.lyrics = []
   playerState.lyricSource = ''
   syncBackgroundLyrics(target, [])
   try {
     const cloud = await matchCloudLyrics(target, true)
-    if (currentTrack()?.id !== target.id) return
+    if (!lyricRequestIsCurrent(target, generation)) return
     if (cloud?.lines.length) {
       playerState.lyrics = cloud.lines
       playerState.lyricSource = cloud.source
@@ -1428,8 +1480,38 @@ export async function matchLyricsOnline(target: Track | undefined = currentTrack
       updateActiveLyric()
     }
   } finally {
-    if (currentTrack()?.id === target.id) playerState.lyricsLoading = false
+    if (lyricRequestIsCurrent(target, generation)) playerState.lyricsLoading = false
   }
+}
+
+/** Apply a manually chosen lyric version and remember it for this track. */
+export function applyLyricsSelection(
+  result: { source: string; lines: LyricLine[] },
+  persist = true
+): void {
+  const track = currentTrack()
+  if (!track || !result.lines.length) return
+  lyricGeneration += 1
+  playerState.lyrics = result.lines
+  playerState.lyricSource = result.source
+  playerState.lyricsLoading = false
+  if (persist) setLyricOverride(track, result)
+  syncBackgroundLyrics(track, playerState.lyrics)
+  updateActiveLyric()
+  logEvent(
+    'info',
+    'LYRIC',
+    `已切换到手动选择的歌词：${result.lines.length} 行`,
+    `source=${result.source}；${track.title} / ${track.artist}`
+  )
+}
+
+/** Drop the manual choice and run the normal plugin/cloud lyric chain again. */
+export async function resetLyricsToAuto(): Promise<void> {
+  const track = currentTrack()
+  if (!track) return
+  clearLyricOverride(track)
+  await loadLyrics(track)
 }
 
 /** Re-publishes the current lyrics after the sharing settings change. */
@@ -1570,3 +1652,4 @@ export function registerPlayerHostHooks(): void {
     history: () => getHistory()
   })
 }
+
