@@ -2,7 +2,7 @@ diff --git a/.github/workflows/android-release.yml b/.github/workflows/android-r
 new file mode 100644
 --- /dev/null
 +++ b/.github/workflows/android-release.yml
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,119 @@
 +name: Build Android APK
 +
 +on:
@@ -109,6 +109,12 @@ new file mode 100644
 +          path: out/*.apk
 +          retention-days: 30
 +          if-no-files-found: error
++
++      - name: Rename APK for release
++        if: startsWith(github.ref, 'refs/tags/')
++        run: |
++          mv out/*.apk "out/CeruMusic-Mobile-${{ github.ref_name }}.apk"
++          ls -lh out
 +
 +      - name: Publish GitHub Release
 +        if: startsWith(github.ref, 'refs/tags/')
