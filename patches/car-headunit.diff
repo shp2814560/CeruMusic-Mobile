@@ -624,7 +624,7 @@ diff --git a/src/App.vue b/src/App.vue
  import { onMediaAction, stopBackgroundAudio } from '@/core/native/backgroundAudio'
  import { runBackGuard } from '@/core/native/backGuard'
  import { resolveBackAction } from '@/core/navigation/backNav'
-@@ -388,6 +388,8 @@
+@@ -409,6 +409,8 @@
      else if (action === 'previous') void previous()
      else if (action === 'stalled') recoverStalledPlayback()
      else if (action.startsWith('seek:')) seek(Number(action.slice(5)) / 1000)

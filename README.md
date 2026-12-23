@@ -4,7 +4,7 @@
 
 - 仓库：https://github.com/baipiao5555/CeruMusic-Mobile
 - 下载：https://github.com/baipiao5555/CeruMusic-Mobile/releases
-- 当前版本：**v2.9.5**（[Release](https://github.com/baipiao5555/CeruMusic-Mobile/releases/tag/v2.9.5)）
+- 当前版本：**v2.9.6**（[Release](https://github.com/baipiao5555/CeruMusic-Mobile/releases/tag/v2.9.6)）
 
 澜音本身只提供插件运行框架和播放器，不存储、不提供任何音乐文件。支持自行安装澜音 v2 / v3 插件、洛雪 LX 或 MusicFree 音源；LX 模式由应用查询歌曲目录，播放地址由音源脚本解析。澜音 v3 与 v2 分开解析、分开沙箱运行，不会把一种插件误当成另一种执行。
 
@@ -95,7 +95,7 @@
 **隐私**
 
 - 数据全部保存在本机（IndexedDB / localStorage）；账号只保存 OAuth token，不保存密码
-- 澜音账号登录与电脑版共用同一账号（Logto OAuth 2.0 + PKCE），登录在系统浏览器完成，通过 `cerumusic://oauth/callback` 深链返回
+- 澜音账号登录与电脑版共用同一账号（Logto OIDC + PKCE），Android 优先在应用内 OAuth 页完成授权（可切换系统浏览器），通过 `cerumusic://login/callback` 深链返回
 
 ## 技术结构
 
