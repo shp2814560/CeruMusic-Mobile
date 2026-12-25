@@ -60,7 +60,7 @@ git commit -m "reapply car head-unit patch"
 git push origin main
 ```
 
-`patches/car-headunit.diff` 是针对上游 v2.9.6（`d3b6782f`）生成的，包含 11 个文件（含 2 个新增文件）。
+`patches/car-headunit.diff` 是针对上游 v2.9.7（`e2159937`）生成的，包含 11 个文件（含 2 个新增文件）。
 上游如果改了 `MediaPlaybackService.java` 的结构，补丁可能打不上，此时按第一节的表格手工补：
 
 1. Manifest 的 `exported` + intent-filter + receiver；

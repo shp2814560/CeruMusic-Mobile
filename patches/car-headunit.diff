@@ -145,7 +145,7 @@ diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/And
 diff --git a/android/app/src/main/java/com/ceru/music/mobile/BackgroundAudioPlugin.java b/android/app/src/main/java/com/ceru/music/mobile/BackgroundAudioPlugin.java
 --- a/android/app/src/main/java/com/ceru/music/mobile/BackgroundAudioPlugin.java
 +++ b/android/app/src/main/java/com/ceru/music/mobile/BackgroundAudioPlugin.java
-@@ -55,6 +55,13 @@
+@@ -75,6 +75,13 @@
          if (call.hasOption("islandCompat")) {
              intent.putExtra("islandCompat", call.getBoolean("islandCompat", false));
          }
@@ -159,7 +159,7 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/BackgroundAudioPlug
          context.startService(intent);
          call.resolve();
      }
-@@ -107,6 +114,9 @@
+@@ -127,6 +134,9 @@
          intent.putExtra("artwork", call.getString("artwork", ""));
          intent.putExtra("pauseOnNoisy", call.getBoolean("pauseOnNoisy", true));
          intent.putExtra("mixWithOthers", call.getBoolean("mixWithOthers", true));
@@ -238,25 +238,17 @@ new file mode 100644
 diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackService.java b/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackService.java
 --- a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackService.java
 +++ b/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackService.java
-@@ -25,7 +25,6 @@
- import android.os.Build;
- import android.os.Bundle;
- import android.os.Handler;
--import android.os.IBinder;
- import android.os.Looper;
- import android.os.PowerManager;
- import android.os.SystemClock;
-@@ -68,6 +67,9 @@
+@@ -70,6 +70,9 @@
      public static final String ACTION_TOGGLE = "com.ceru.music.mobile.action.TOGGLE";
      public static final String ACTION_PREVIOUS = "com.ceru.music.mobile.action.PREVIOUS";
      public static final String ACTION_NEXT = "com.ceru.music.mobile.action.NEXT";
 +    /** 车机/耳机直接下发 PLAY / PAUSE 时用，避免把它们当成 TOGGLE。 */
 +    public static final String ACTION_PLAY = "com.ceru.music.mobile.action.PLAY";
 +    public static final String ACTION_PAUSE = "com.ceru.music.mobile.action.PAUSE";
+     public static final String ACTION_LIBRARY = "com.ceru.music.mobile.action.LIBRARY";
  
      private static final String CHANNEL_ID = "ceru_music_playback";
-     private static final int NOTIFICATION_ID = 2301;
-@@ -191,6 +193,24 @@
+@@ -227,6 +230,24 @@
      private boolean mixWithOthers = true;
      private boolean focusHeld = false;
      private long focusRequestedAt = 0;
@@ -281,7 +273,7 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
      private boolean foregroundStarted = false;
      private long position = 0;
      private long positionBaseRealtime = 0;
-@@ -209,25 +229,75 @@
+@@ -256,25 +277,75 @@
      private final Handler mainHandler = new Handler(Looper.getMainLooper());
      private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
  
@@ -368,7 +360,7 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
  
      /** Wired/Bluetooth audio disconnected: pause when the user enabled it. */
      private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
-@@ -272,6 +342,16 @@
+@@ -321,6 +392,16 @@
          public void run() {
              if (!playing || !lyricsEnabled || lyricLines.isEmpty()) return;
              pushLyriconState(false);
@@ -385,7 +377,7 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
              if (islandCompat) {
                  String line = lyricAt(currentPosition());
                  if (!line.equals(islandLine)) {
-@@ -346,9 +426,29 @@
+@@ -431,9 +512,29 @@
                  emit("stop");
              }
          });
@@ -415,7 +407,7 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
      }
  
      /** vivo MusicWidgetMix / 系统媒体浏览器从这里取会话 token 和列表。 */
-@@ -418,6 +518,24 @@
+@@ -712,6 +813,24 @@
                          refreshIsland();
                      }
                  }
@@ -440,7 +432,7 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
              }
              updatePlaybackState();
              return START_STICKY;
-@@ -466,7 +584,27 @@
+@@ -760,7 +879,27 @@
                  recordDiagnostic("island", "compat " + (islandCompat ? "on" : "off"));
                  refreshIsland();
              }
@@ -469,7 +461,7 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
              long next = intent.getLongExtra("position", currentPosition());
              long nativePos = currentPosition();
              boolean songChanged = takeSongKey(intent);
-@@ -493,6 +631,10 @@
+@@ -787,6 +926,10 @@
  
          if (ACTION_TOGGLE.equals(action)) {
              emit(playing ? "pause" : "play");
@@ -480,7 +472,7 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
          } else if (ACTION_PREVIOUS.equals(action)) {
              emit("previous");
          } else if (ACTION_NEXT.equals(action)) {
-@@ -500,6 +642,7 @@
+@@ -794,6 +937,7 @@
          }
  
          if (ACTION_START.equals(action) || ACTION_UPDATE.equals(action) || ACTION_TOGGLE.equals(action)
@@ -488,7 +480,7 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
                  || ACTION_PREVIOUS.equals(action) || ACTION_NEXT.equals(action)) {
              if (ACTION_START.equals(action) || ACTION_UPDATE.equals(action)) updateAudioFocus();
              startAsForeground();
-@@ -662,7 +805,7 @@
+@@ -956,7 +1100,7 @@
                  .setContentIntent(contentIntent())
                  .setVisibility(Notification.VISIBILITY_PUBLIC)
                  .setOnlyAlertOnce(true)
@@ -497,16 +489,16 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
                  .setShowWhen(false)
                  .addAction(
                          new Notification.Action.Builder(
-@@ -1105,6 +1248,8 @@
+@@ -1418,6 +1562,8 @@
      private void updateSession() {
          updateMetadata();
          updatePlaybackState();
 +        // 播放中持续保持音频焦点：车机的音源归属和按键路由都看这个。
 +        updateAudioFocus();
+         publishVivoExtras(false);
          refreshVivoIsland();
      }
- 
-@@ -1112,9 +1257,14 @@
+@@ -1426,6 +1572,11 @@
          if (mediaSession == null) return;
          String displayTitle = title;
          String displayAlbum = album;
@@ -515,14 +507,19 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
 +        String carLine = carLyrics ? lyricAt(currentPosition()) : "";
 +        carLine = carLine == null ? "" : carLine.trim();
 +        String displayArtist = carLine.isEmpty() ? artist : carLine;
+         String vivoMediaId = currentVivoMediaId();
+         String normalizedArtUri = normalizeVivoArtworkUri(artworkUrl);
+         boolean favorite;
+@@ -1436,7 +1587,7 @@
+         }
          MediaMetadata.Builder metadata = new MediaMetadata.Builder()
                  .putString(MediaMetadata.METADATA_KEY_TITLE, displayTitle)
 -                .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
 +                .putString(MediaMetadata.METADATA_KEY_ARTIST, displayArtist)
                  .putString(MediaMetadata.METADATA_KEY_ALBUM, displayAlbum)
-                 .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, mediaId)
-                 .putLong(MediaMetadata.METADATA_KEY_DURATION, duration);
-@@ -1265,30 +1415,34 @@
+                 .putString(MediaMetadata.METADATA_KEY_MEDIA_ID,
+                         vivoMediaId.isEmpty() ? mediaId : vivoMediaId)
+@@ -1597,30 +1748,34 @@
          }
      }
  
@@ -571,7 +568,7 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
          } else {
              abandonAudioFocus();
          }
-@@ -1307,6 +1461,9 @@
+@@ -1639,6 +1794,9 @@
  
      private void stopPlayback() {
          playing = false;
@@ -581,17 +578,6 @@ diff --git a/android/app/src/main/java/com/ceru/music/mobile/MediaPlaybackServic
          if (vivoIslandNotifier != null) vivoIslandNotifier.hide();
          lastProgressReportAt = 0;
          lastProgressReportPosition = -1;
-@@ -1355,10 +1512,5 @@
-         }
-         super.onDestroy();
-     }
--
--    @Override
--    public IBinder onBind(Intent intent) {
--        return null;
--    }
- }
- 
 
 diff --git a/scripts/test-audio-focus-contract.mjs b/scripts/test-audio-focus-contract.mjs
 --- a/scripts/test-audio-focus-contract.mjs
@@ -619,20 +605,20 @@ diff --git a/src/App.vue b/src/App.vue
  import { initDownloads } from '@/core/downloads'
  import { registerDownloadHostHooks } from '@/core/downloadHost'
  import { canAutoPromptUpdate, checkForUpdate, markAutoUpdatePromptShown, updateState } from '@/core/updater'
--import { initPlayer, registerPlayerHostHooks, restorePlayer, currentTrack, resume, pause, next, previous, seek, refreshBackgroundLyrics, applyPlaybackRate, savePlaybackState, recoverStalledPlayback } from '@/core/playback/player'
-+import { initPlayer, registerPlayerHostHooks, restorePlayer, currentTrack, resume, pause, next, previous, seek, refreshBackgroundLyrics, applyPlaybackRate, savePlaybackState, recoverStalledPlayback, applyDuckFactor, clearDuckFactor } from '@/core/playback/player'
- import { onMediaAction, stopBackgroundAudio } from '@/core/native/backgroundAudio'
+-import { initPlayer, registerPlayerHostHooks, restorePlayer, currentTrack, resume, pause, next, previous, seek, refreshBackgroundLyrics, applyPlaybackRate, savePlaybackState, recoverStalledPlayback, playerState, playQueueIndex, playTrack, setMode } from '@/core/playback/player'
++import { initPlayer, registerPlayerHostHooks, restorePlayer, currentTrack, resume, pause, next, previous, seek, refreshBackgroundLyrics, applyPlaybackRate, savePlaybackState, recoverStalledPlayback, applyDuckFactor, clearDuckFactor, playerState, playQueueIndex, playTrack, setMode } from '@/core/playback/player'
+ import { onMediaAction, stopBackgroundAudio, buildVivoLibrarySnapshot, resolveVivoPlayTarget, syncBackgroundLibrary } from '@/core/native/backgroundAudio'
  import { runBackGuard } from '@/core/native/backGuard'
  import { resolveBackAction } from '@/core/navigation/backNav'
-@@ -409,6 +409,8 @@
+@@ -433,6 +433,8 @@
      else if (action === 'previous') void previous()
      else if (action === 'stalled') recoverStalledPlayback()
      else if (action.startsWith('seek:')) seek(Number(action.slice(5)) / 1000)
 +    else if (action.startsWith('duck:')) applyDuckFactor(Number(action.slice(5)) || 0.2)
 +    else if (action === 'unduck') clearDuckFactor()
-     else if (action === 'stop') {
-       pause()
-       stopBackgroundAudio()
+     else if (action === 'favorite:true' || action === 'favorite:false') {
+       const track = currentTrack()
+       if (track && isFavorite(track) !== (action === 'favorite:true')) toggleFavorite(track)
 
 diff --git a/src/core/native/backgroundAudio.ts b/src/core/native/backgroundAudio.ts
 --- a/src/core/native/backgroundAudio.ts
@@ -657,7 +643,7 @@ diff --git a/src/core/native/backgroundAudio.ts b/src/core/native/backgroundAudi
    }): Promise<void>
    seek(options: { id: string; position: number; duration: number }): Promise<void>
    diagnostics(): Promise<{ entries: string[] }>
-@@ -43,6 +49,13 @@
+@@ -44,6 +50,13 @@
  
  /** 最近一次同步给原生的曲目标识，进度/seek 都带着它，原生据此判断换歌。 */
  let activeSongKey = ''
@@ -671,7 +657,7 @@ diff --git a/src/core/native/backgroundAudio.ts b/src/core/native/backgroundAudi
  
  function trackKey(track: Track | undefined): string {
    if (!track) return ''
-@@ -66,6 +79,8 @@
+@@ -178,6 +191,8 @@
      pauseOnNoisy: settingsState.playOnHeadset,
      mixWithOthers: settingsState.allowAudioMix,
      islandCompat: settingsState.islandCompat,
@@ -680,7 +666,7 @@ diff --git a/src/core/native/backgroundAudio.ts b/src/core/native/backgroundAudi
      position: Math.max(0, Math.round(positionMs)),
      duration: Math.max(0, Math.round(durationMs))
    }
-@@ -102,7 +117,9 @@
+@@ -214,7 +229,9 @@
      id: activeSongKey,
      position: Math.max(0, Math.round(positionMs)),
      duration: Math.max(0, Math.round(durationMs)),
@@ -717,7 +703,7 @@ diff --git a/src/core/playback/player.ts b/src/core/playback/player.ts
      // The previous audio source does not survive a restart; make sure an old
      // play() cannot leave the UI spinning on an empty element.
      audio!.pause()
-@@ -1022,8 +1028,20 @@
+@@ -1031,8 +1037,20 @@
  function setVolume(value: number): void {
    const volume = Math.max(0, Math.min(1, Number(value) || 0))
    playerState.volume = volume
